@@ -1,0 +1,14 @@
+{
+  "endpoint": "opc.tcp://0.0.0.0:4840/freeopcua/server/",
+  "server_name": "Plant Simulator OPC UA Server",
+  "application_uri": "urn:opcua:plant-simulator:server",
+  "namespace_uri": "urn:opcua:plant-simulator",
+  "update_interval_sec": 1.0,
+  "simulation": {
+    "ambient_temperature_c": 24.0,
+    "base_humidity_pct": 48.0,
+    "base_pressure_bar": 1.013,
+    "motor_bearing_fault_temp_c": 85.0,
+    "initial_tank_level_pct": 55.0
+  }
+}
