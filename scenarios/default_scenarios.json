@@ -1,0 +1,889 @@
+{
+  "schemaVersion": 1,
+  "sequences": {
+    "MovePointNormal": {
+      "parameters": {
+        "point": "equipmentId",
+        "delayMs": "integer"
+      },
+      "steps": [
+        {
+          "op": "setPlug",
+          "equipmentParam": "point",
+          "plug": "Direction",
+          "value": "Normal"
+        },
+        {
+          "op": "wait",
+          "durationMsParam": "delayMs"
+        },
+        {
+          "op": "setPlug",
+          "equipmentParam": "point",
+          "plug": "LockStatus",
+          "value": "Locked"
+        }
+      ]
+    },
+    "MovePointReverse": {
+      "parameters": {
+        "point": "equipmentId",
+        "delayMs": "integer"
+      },
+      "steps": [
+        {
+          "op": "setPlug",
+          "equipmentParam": "point",
+          "plug": "LockStatus",
+          "value": "Unlocked"
+        },
+        {
+          "op": "wait",
+          "durationMsParam": "delayMs"
+        },
+        {
+          "op": "setPlug",
+          "equipmentParam": "point",
+          "plug": "Direction",
+          "value": "Reverse"
+        },
+        {
+          "op": "wait",
+          "durationMsParam": "delayMs"
+        },
+        {
+          "op": "setPlug",
+          "equipmentParam": "point",
+          "plug": "LockStatus",
+          "value": "Locked"
+        }
+      ]
+    },
+    "SetRoute": {
+      "parameters": {
+        "routeId": "routeId"
+      },
+      "steps": [
+        {
+          "op": "log",
+          "message": "Starting SetRoute for {routeId}"
+        },
+        {
+          "op": "setRoute",
+          "routeIdParam": "routeId"
+        }
+      ]
+    },
+    "ReportTrainPosition": {
+      "parameters": {
+        "train": "equipmentId",
+        "position": "string",
+        "direction": "string",
+        "timestamp": "string"
+      },
+      "steps": [
+        {
+          "op": "setPlug",
+          "equipmentParam": "train",
+          "plug": "Position",
+          "valueParam": "position"
+        },
+        {
+          "op": "setPlug",
+          "equipmentParam": "train",
+          "plug": "Direction",
+          "valueParam": "direction"
+        },
+        {
+          "op": "setPlug",
+          "equipmentParam": "train",
+          "plug": "LastUpdateTime",
+          "valueParam": "timestamp"
+        }
+      ]
+    }
+  },
+  "scenarios": {
+    "ReplayTwoPoints": [
+      {
+        "op": "call",
+        "sequence": "MovePointNormal",
+        "args": {
+          "point": "P101",
+          "delayMs": 500
+        }
+      },
+      {
+        "op": "call",
+        "sequence": "MovePointNormal",
+        "args": {
+          "point": "P205",
+          "delayMs": 500
+        }
+      }
+    ],
+    "AT02_MotorReplay": [
+      {
+        "op": "log",
+        "message": "AT-02 start: MotorRunning=False, MotorSpeed=0 rpm"
+      },
+      {
+        "op": "assertTag",
+        "tag": "MotorRunning",
+        "expected": false
+      },
+      {
+        "op": "assertTag",
+        "tag": "MotorSpeed",
+        "expected": 0.0
+      },
+      {
+        "op": "wait",
+        "durationMs": 2000
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "MotorRunning": true,
+          "MotorSpeed": 750.0
+        }
+      },
+      {
+        "op": "log",
+        "message": "AT-02 t=2s: MotorRunning=True, MotorSpeed=750 rpm"
+      },
+      {
+        "op": "wait",
+        "durationMs": 3000
+      },
+      {
+        "op": "setTag",
+        "tag": "MotorSpeed",
+        "value": 1200.0
+      },
+      {
+        "op": "log",
+        "message": "AT-02 t=5s: MotorSpeed=1200 rpm"
+      },
+      {
+        "op": "wait",
+        "durationMs": 3000
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "MotorRunning": false,
+          "MotorSpeed": 0.0
+        }
+      },
+      {
+        "op": "assertTag",
+        "tag": "MotorRunning",
+        "expected": false
+      },
+      {
+        "op": "assertTag",
+        "tag": "MotorSpeed",
+        "expected": 0.0
+      },
+      {
+        "op": "log",
+        "message": "AT-02 t=8s: returned to initial values"
+      }
+    ],
+    "SIM03_FunctionsShowcase": [
+      {
+        "op": "log",
+        "message": "SIM-03 showcase starting"
+      },
+      {
+        "op": "getTag",
+        "tag": "MotorSpeed",
+        "storeAs": "initialSpeed"
+      },
+      {
+        "op": "setTag",
+        "tag": "MotorRunning",
+        "value": true
+      },
+      {
+        "op": "waitUntil",
+        "tag": "MotorRunning",
+        "expected": true,
+        "timeoutMs": 1000
+      },
+      {
+        "op": "rampTag",
+        "tag": "MotorSpeed",
+        "target": 600.0,
+        "durationMs": 400,
+        "intervalMs": 100
+      },
+      {
+        "op": "assertTag",
+        "tag": "MotorSpeed",
+        "expected": 600.0
+      },
+      {
+        "op": "repeat",
+        "count": 2,
+        "steps": [
+          {
+            "op": "setTags",
+            "values": {
+              "Tracks.T101.Occupancy": "Occupied"
+            }
+          },
+          {
+            "op": "wait",
+            "durationMs": 100
+          },
+          {
+            "op": "setTags",
+            "values": {
+              "Tracks.T101.Occupancy": "Clear"
+            }
+          },
+          {
+            "op": "wait",
+            "durationMs": 100
+          }
+        ]
+      },
+      {
+        "op": "log",
+        "message": "SIM-03 showcase completed"
+      }
+    ],
+    "SIM04_SetRoute_R101": [
+      {
+        "op": "call",
+        "sequence": "SetRoute",
+        "args": {
+          "routeId": "R101"
+        }
+      },
+      {
+        "op": "assertTag",
+        "tag": "Signals.S101.Aspect",
+        "expected": "Green"
+      },
+      {
+        "op": "assertTag",
+        "tag": "Tracks.T103.RouteState",
+        "expected": "Clear"
+      }
+    ],
+    "RS01_RouteCancellation": [
+      {
+        "op": "call",
+        "sequence": "SetRoute",
+        "args": {
+          "routeId": "R101"
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 500
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "Routes.R101.State": "Cancelled",
+          "Signals.S101.Aspect": "Red",
+          "Tracks.T101.RouteState": "Released",
+          "Tracks.T102.RouteState": "Released"
+        }
+      },
+      {
+        "op": "assertTag",
+        "tag": "Routes.R102.State",
+        "expected": "Idle"
+      },
+      {
+        "op": "log",
+        "message": "RS-01 complete: R101 cancelled/released, R102 unchanged"
+      }
+    ],
+    "RS02_RouteRejected": [
+      {
+        "op": "setTags",
+        "values": {
+          "Routes.R101.State": "Requested",
+          "Routes.R101.RejectionReason": ""
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 300
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "Routes.R101.State": "Rejected",
+          "Routes.R101.RejectionReason": "Conflicting route or point locked"
+        }
+      },
+      {
+        "op": "assertTag",
+        "tag": "Routes.R101.State",
+        "expected": "Rejected"
+      },
+      {
+        "op": "assertTag",
+        "tag": "Signals.S101.Aspect",
+        "expected": "Red"
+      },
+      {
+        "op": "log",
+        "message": "RS-02 complete: R101 rejected and never set"
+      }
+    ],
+    "RS03_TrackOccupancy": [
+      {
+        "op": "setPlug",
+        "equipment": "T101",
+        "plug": "Occupancy",
+        "value": "Occupied"
+      },
+      {
+        "op": "wait",
+        "durationMs": 400
+      },
+      {
+        "op": "setPlug",
+        "equipment": "T102",
+        "plug": "Occupancy",
+        "value": "Occupied"
+      },
+      {
+        "op": "wait",
+        "durationMs": 400
+      },
+      {
+        "op": "setPlug",
+        "equipment": "T101",
+        "plug": "Occupancy",
+        "value": "Clear"
+      },
+      {
+        "op": "wait",
+        "durationMs": 400
+      },
+      {
+        "op": "setPlug",
+        "equipment": "T102",
+        "plug": "Occupancy",
+        "value": "Clear"
+      },
+      {
+        "op": "assertTag",
+        "tag": "Tracks.T103.Occupancy",
+        "expected": "Clear"
+      },
+      {
+        "op": "log",
+        "message": "RS-03 complete: sequential occupancy T101 -> T102"
+      }
+    ],
+    "RS04_PointFault": [
+      {
+        "op": "call",
+        "sequence": "MovePointNormal",
+        "args": {
+          "point": "P101",
+          "delayMs": 200
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 300
+      },
+      {
+        "op": "call",
+        "sequence": "MovePointReverse",
+        "args": {
+          "point": "P101",
+          "delayMs": 200
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 300
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "Points.P101.Direction": "OutOfCorrespondence",
+          "Points.P101.LockStatus": "Unlocked",
+          "Points.P101.DetectionFault": true
+        }
+      },
+      {
+        "op": "log",
+        "message": "RS-04 complete: normal, reverse, and loss-of-detection replayed for P101"
+      }
+    ],
+    "RS05_SignalAspect": [
+      {
+        "op": "setPlug",
+        "equipment": "S101",
+        "plug": "Aspect",
+        "value": "Red"
+      },
+      {
+        "op": "wait",
+        "durationMs": 250
+      },
+      {
+        "op": "setPlug",
+        "equipment": "S101",
+        "plug": "Aspect",
+        "value": "Yellow"
+      },
+      {
+        "op": "wait",
+        "durationMs": 250
+      },
+      {
+        "op": "setPlug",
+        "equipment": "S101",
+        "plug": "Aspect",
+        "value": "Green"
+      },
+      {
+        "op": "wait",
+        "durationMs": 250
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "Signals.S101.Available": false,
+          "Signals.S101.Aspect": "Unavailable"
+        }
+      },
+      {
+        "op": "log",
+        "message": "RS-05 complete: aspects and unavailable status replayed for S101"
+      }
+    ],
+    "RS06_LevelCrossing": [
+      {
+        "op": "setTags",
+        "values": {
+          "LevelCrossings.LC10.Status": "Normal",
+          "LevelCrossings.LC10.Alarm": false
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 300
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "LevelCrossings.LC10.Status": "Active",
+          "LevelCrossings.LC10.Alarm": false
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 300
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "LevelCrossings.LC10.Status": "Fault",
+          "LevelCrossings.LC10.Alarm": true
+        }
+      },
+      {
+        "op": "log",
+        "message": "RS-06 complete: LC10 Normal -> Active -> Fault"
+      }
+    ],
+    "RS07_TrainMovement": [
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.TrainId": "T9001",
+          "Trains.TR9001.ServiceId": "SVC-101"
+        }
+      },
+      {
+        "op": "call",
+        "sequence": "ReportTrainPosition",
+        "args": {
+          "train": "TR9001",
+          "position": "T101",
+          "direction": "Inbound",
+          "timestamp": "2026-12-27T10:00:00Z"
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 300
+      },
+      {
+        "op": "call",
+        "sequence": "ReportTrainPosition",
+        "args": {
+          "train": "TR9001",
+          "position": "T102",
+          "direction": "Inbound",
+          "timestamp": "2026-12-27T10:00:30Z"
+        }
+      },
+      {
+        "op": "log",
+        "message": "RS-07 complete: T9001 moved T101 -> T102"
+      }
+    ],
+    "RS08_AlarmLifecycle": [
+      {
+        "op": "setTags",
+        "values": {
+          "Alarms.ALM_P101.Active": true,
+          "Alarms.ALM_P101.Acknowledged": false,
+          "Alarms.ALM_P101.Severity": "Critical",
+          "Alarms.ALM_P101.EquipmentId": "P101",
+          "Alarms.ALM_P101.Message": "Point P101 loss of detection",
+          "Alarms.ALM_P101.Timestamp": "2026-12-27T10:05:00Z"
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 400
+      },
+      {
+        "op": "setTag",
+        "tag": "Alarms.ALM_P101.Acknowledged",
+        "value": true
+      },
+      {
+        "op": "wait",
+        "durationMs": 400
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "Alarms.ALM_P101.Active": false,
+          "Alarms.ALM_P101.Message": "Point P101 detection restored",
+          "Alarms.ALM_P101.Timestamp": "2026-12-27T10:06:00Z"
+        }
+      },
+      {
+        "op": "log",
+        "message": "RS-08 complete: fault -> acknowledged -> cleared"
+      }
+    ],
+    "RS09_CommLossRecovery": [
+      {
+        "op": "setTags",
+        "values": {
+          "Interlocking.IXL_AREA1.CommAvailable": false,
+          "Interlocking.IXL_AREA1.DataQuality": "Unavailable"
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 500
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "Interlocking.IXL_AREA1.CommAvailable": true,
+          "Interlocking.IXL_AREA1.DataQuality": "Valid"
+        }
+      },
+      {
+        "op": "log",
+        "message": "RS-09 complete: interlocking comm loss and recovery"
+      }
+    ],
+    "RS10_ARSIndication": [
+      {
+        "op": "setTags",
+        "values": {
+          "ARS.ARS1.Mode": "Auto",
+          "ARS.ARS1.RouteStatus": "Scheduled"
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 300
+      },
+      {
+        "op": "call",
+        "sequence": "SetRoute",
+        "args": {
+          "routeId": "R101"
+        }
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "ARS.ARS1.RouteStatus": "RouteSet",
+          "ARS.ARS1.TrainGraphPassage": "T9001@R101@2026-12-27T10:10:00Z"
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 300
+      },
+      {
+        "op": "setTag",
+        "tag": "ARS.ARS1.RouteStatus",
+        "value": "Completed"
+      },
+      {
+        "op": "log",
+        "message": "RS-10 complete: ARS Auto route passage recorded"
+      }
+    ],
+    "TR01_ScheduledTrainEnters": [
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.TrainId": "T9001",
+          "Trains.TR9001.ServiceId": "SVC-101",
+          "Trains.TR9001.EntryType": "Scheduled",
+          "Trains.TR9001.Position": "T101",
+          "Trains.TR9001.Direction": "Inbound",
+          "Trains.TR9001.TripStatus": "Active",
+          "Trains.TR9001.LastUpdateTime": "2026-12-27T10:15:00Z"
+        }
+      },
+      {
+        "op": "log",
+        "message": "TR-01 complete: scheduled train T9001 entered service"
+      }
+    ],
+    "TR02_UnscheduledTrainInsertion": [
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.TrainId": "T9001",
+          "Trains.TR9001.Position": "T101",
+          "Trains.TR9002.TrainId": "T9002",
+          "Trains.TR9002.ServiceId": "UNSCH-01",
+          "Trains.TR9002.EntryType": "Unscheduled",
+          "Trains.TR9002.Position": "T104",
+          "Trains.TR9002.Direction": "Outbound",
+          "Trains.TR9002.LastUpdateTime": "2026-12-27T10:16:00Z"
+        }
+      },
+      {
+        "op": "assertTag",
+        "tag": "Trains.TR9001.Position",
+        "expected": "T101"
+      },
+      {
+        "op": "log",
+        "message": "TR-02 complete: unscheduled train T9002 inserted without modifying T9001"
+      }
+    ],
+    "TR03_ArrivalDwellDeparture": [
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.TrainId": "T9001",
+          "Trains.TR9001.Platform": "P1",
+          "Trains.TR9001.Position": "STN_A_P1",
+          "Trains.TR9001.ScheduledTime": "2026-12-27T10:20:00Z",
+          "Trains.TR9001.ActualTime": "2026-12-27T10:20:15Z",
+          "Trains.TR9001.TripStatus": "Dwell",
+          "Trains.TR9001.Direction": "Stationary"
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 400
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.Position": "T103",
+          "Trains.TR9001.Direction": "Outbound",
+          "Trains.TR9001.TripStatus": "Active",
+          "Trains.TR9001.ActualTime": "2026-12-27T10:21:15Z"
+        }
+      },
+      {
+        "op": "log",
+        "message": "TR-03 complete: arrival -> dwell -> departure"
+      }
+    ],
+    "TR04_HoldAndRelease": [
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.TrainId": "T9001",
+          "Trains.TR9001.Platform": "P1",
+          "Trains.TR9001.Hold": true,
+          "Trains.TR9001.TripStatus": "Dwell"
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 400
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.Hold": false,
+          "Trains.TR9001.TripStatus": "Active"
+        }
+      },
+      {
+        "op": "log",
+        "message": "TR-04 complete: hold applied and released for T9001"
+      }
+    ],
+    "TR05_DelayAndRecovery": [
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.TrainId": "T9001",
+          "Trains.TR9001.DelaySeconds": 360
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 400
+      },
+      {
+        "op": "setTag",
+        "tag": "Trains.TR9001.DelaySeconds",
+        "value": 60
+      },
+      {
+        "op": "log",
+        "message": "TR-05 complete: delay 360s -> recovered to 60s"
+      }
+    ],
+    "TR06_PlatformReassignment": [
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.TrainId": "T9001",
+          "Trains.TR9001.Platform": "P1"
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 300
+      },
+      {
+        "op": "setTag",
+        "tag": "Trains.TR9001.Platform",
+        "value": "P3"
+      },
+      {
+        "op": "log",
+        "message": "TR-06 complete: T9001 reassigned P1 -> P3"
+      }
+    ],
+    "TR07_TerminalTurnback": [
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.TrainId": "T9001",
+          "Trains.TR9001.ServiceId": "SVC-101-IN",
+          "Trains.TR9001.Direction": "Inbound",
+          "Trains.TR9001.TripStatus": "Completed"
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 300
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.ServiceId": "SVC-102-OUT",
+          "Trains.TR9001.Direction": "Outbound",
+          "Trains.TR9001.TripStatus": "Turnback",
+          "Trains.TR9001.ScheduledTime": "2026-12-27T10:35:00Z"
+        }
+      },
+      {
+        "op": "log",
+        "message": "TR-07 complete: inbound turnback to outbound SVC-102-OUT"
+      }
+    ],
+    "TR08_PartialTripSuppression": [
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.TrainId": "T9001",
+          "Trains.TR9001.ServiceId": "SVC-101",
+          "Trains.TR9001.TripStatus": "PartiallySuppressed",
+          "Trains.TR9001.SuppressedSegment": "STN_C -> STN_D"
+        }
+      },
+      {
+        "op": "log",
+        "message": "TR-08 complete: segment STN_C -> STN_D suppressed"
+      }
+    ],
+    "TR09_TrainCompositionUpdate": [
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.TrainId": "T9001",
+          "Trains.TR9001.Composition": "EMU-4Car"
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 300
+      },
+      {
+        "op": "setTag",
+        "tag": "Trains.TR9001.Composition",
+        "value": "EMU-8Car"
+      },
+      {
+        "op": "log",
+        "message": "TR-09 complete: T9001 composition updated EMU-4Car -> EMU-8Car"
+      }
+    ],
+    "TR10_TrainReportingLossRecovery": [
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.TrainId": "T9001",
+          "Trains.TR9001.Position": "T102",
+          "Trains.TR9001.ReportingStatus": "Normal",
+          "Trains.TR9001.LastUpdateTime": "2026-12-27T10:40:00Z"
+        }
+      },
+      {
+        "op": "wait",
+        "durationMs": 400
+      },
+      {
+        "op": "setTag",
+        "tag": "Trains.TR9001.ReportingStatus",
+        "value": "Stale"
+      },
+      {
+        "op": "wait",
+        "durationMs": 400
+      },
+      {
+        "op": "setTags",
+        "values": {
+          "Trains.TR9001.ReportingStatus": "Normal",
+          "Trains.TR9001.Position": "T103",
+          "Trains.TR9001.LastUpdateTime": "2026-12-27T10:42:00Z"
+        }
+      },
+      {
+        "op": "log",
+        "message": "TR-10 complete: reporting loss and recovery at T103"
+      }
+    ]
+  }
+}

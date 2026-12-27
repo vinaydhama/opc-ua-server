@@ -1,103 +1,121 @@
-# Plant Simulator OPC UA Server
+# Scripted OPC UA / DA Simulator for HMI Testing
 
-A cross-platform Python OPC UA server built with [`asyncua`](https://github.com/FreeOpcUa/opcua-asyncio) that simulates industrial environment sensors, motors, a fluid tank with valve interlocks, operational events, and callable control methods.
+A cross-platform Python OPC UA simulator with a **safe JSON scenario engine**, **pre-run validator & execution preview**, **no-code browser step editor**, **OPC DA item-ID mapping export**, and **acceptance test suite** — built with `asyncua 3.x` and zero frontend build dependencies.
 
-## Files
+## Features vs Requirements
 
-- `server.py` — Main OPC UA server and simulation loop
-- `config.json` — Endpoint, namespace, update interval, and simulation defaults
-- `test_client.py` — Companion client to browse nodes, read/write values, subscribe to live updates/events, and call methods
-- `requirements.txt` — Python dependency (`asyncua`)
+| Req ID | Coverage |
+|---|---|
+| **OPC-01** | Configurable `asyncua 3.x` OPC UA server (`opc.tcp://0.0.0.0:4840/freeopcua/server/`), browseable `Simulator/<Group>/<Tag>`, read, subscribe, writes accepted on `rw` tags and rejected with `BadNotWritable` on `ro` tags |
+| **OPC-02** | Shared in-memory `TagStore` + 1-to-1 OPC UA ↔ OPC DA item mapping (`daItemId`) exported via `GET /api/da-map` and `logs/opc_da_proxy_map.json` for a Windows COM UA Proxy for DA Client ([OPC UA Part 8, Annex A.4](https://reference.opcfoundation.org/specs/OPC-10000-8/a-4)) |
+| **OPC-03** | Declarative `config/tags.json` (id, `daItemId`, group, dataType, initialValue, `ro`/`rw` access, unit, enumValues) and `config/project_mapping.json` (equipment → plug → tag & route definitions) |
+| **SIM-01** | Reusable JSON scenarios with Start, Stop, and Reset; each run resets all tags to configured initial values |
+| **SIM-02** | Pre-run validation reports unknown tags/incompatible values; every applied change is recorded with timestamp, scenario, sequence/step, op, tag, value, previous value, and status (UI + `logs/*.jsonl`) |
+| **SIM-03** | Safe step allowlist implementing all 9 functions: `getTag`, `setTag`, `setTags`, `wait`, `waitUntil`, `rampTag`, `repeat`, `assertTag`, `log` (no `eval`/`exec`) |
+| **SIM-04** | Parameterized composite sequences including `SetRoute(routeId)` with route lookup, validation before mutation, `setTags`, `assertTag`, signal aspect update, and logging |
+| **SIM-05** | Standalone Python scenario runner (`scenario_runner.py`) supporting `setPlug`, `wait` (ms), and parameterized `call` against a live simulator API or local `TagStore` |
+| **SIM-06** | Single `schemaVersion: 1` JSON file (`scenarios/default_scenarios.json`) holding both reusable `sequences` and `scenarios` |
+| **SIM-07** | Zero-dependency browser **No-Code Step Editor** (`http://127.0.0.1:8080`) to create, edit, reorder, duplicate, delete, and save scenarios and reusable sequences |
+| **SIM-08** | Full expansion pre-run validator catching unknown sequences, missing/unexpected/bad params, unknown equipment/plugs/tags, incompatible types/enums, invalid delays, and **recursive/cyclic calls**, plus flattened execution preview |
+| **RS-01..RS-10** | 10 illustrative railway signalling scenarios (route cancel/reject, track occupancy, point fault, signal aspects, level crossing, TD movement, alarm lifecycle, comm loss, ARS) |
+| **TR-01..TR-10** | 10 illustrative train-specific scenarios (scheduled/unscheduled entry, arrival/dwell/departure, hold/release, delay/recovery, platform reassignment, turnback, partial suppression, composition update, reporting loss/recovery) |
+| **AT-01 / AT-02** | Automated tests in `tests/test_acceptance.py` verifying OPC UA `rw`/`ro` behavior, subscriptions, AT-02 motor replay sequence & repeatability, validation rules, and REST API |
+
+## Project Structure
+
+```text
+opc-ua-server/
+├── config.json                     # Endpoint, web host/port, file paths, time scale
+├── config/
+│   ├── tags.json                   # 63 configurable tags with OPC DA item IDs
+│   └── project_mapping.json        # Equipment/plug mappings & route definitions
+├── scenarios/
+│   └── default_scenarios.json      # schemaVersion: 1 sequences & 24 scenarios
+├── simulator/
+│   ├── models.py                   # TagDef, ValidationIssue, PreviewStep, LogEntry, strict type checks
+│   ├── tag_store.py                # Thread-safe shared TagStore
+│   ├── da_adapter.py               # OPC UA-to-DA proxy mapping exporter (Part 8 Annex A.4)
+│   ├── scenario_validator.py       # Pre-run validator, cycle detection, preview builder
+│   ├── scenario_engine.py          # Safe async executor & JSONL logger
+│   ├── opc_server.py               # asyncua 3.x server with ro/rw enforcement
+│   └── web_server.py               # asyncio HTTP REST API & static UI server
+├── web/
+│   └── index.html                  # No-code step editor, tags, run log, OPC DA map
+├── server.py                       # Unified entrypoint (OPC UA + Web Editor)
+├── scenario_runner.py              # Standalone CLI runner (--list, --validate, --run)
+├── test_client.py                  # OPC UA smoke test client
+└── tests/
+    └── test_acceptance.py          # Automated acceptance test suite (unittest)
+```
 
 ## Quick Start
 
-### 1. Set up the virtual environment
+### 1. Setup
 
+**Windows (PowerShell):**
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+**macOS / Linux:**
 ```bash
-cd opc-ua-server
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 2. Start the server
+### 2. Run the Simulator + No-Code Step Editor
 
 ```bash
 python server.py
 ```
 
-Default endpoint: `opc.tcp://0.0.0.0:4840/freeopcua/server/`  
-Namespace URI: `urn:opcua:plant-simulator` (typically `ns=2`)
+- **OPC UA Endpoint:** `opc.tcp://0.0.0.0:4840/freeopcua/server/` (namespace `urn:opcua:hmi-simulator`, security `None`, anonymous)
+- **No-Code Step Editor:** `http://127.0.0.1:8080`
+- **OPC DA Mapping Manifest:** `http://127.0.0.1:8080/api/da-map` (also written to `logs/opc_da_proxy_map.json`)
 
-Useful CLI overrides:
+CLI options: `--config`, `--endpoint`, `--web-host`, `--web-port`, `--no-web`, `--time-scale`, `--log-level`.
+
+### 3. Run Scenarios via CLI (`scenario_runner.py`)
 
 ```bash
-python server.py --endpoint opc.tcp://127.0.0.1:4841/freeopcua/server/ --interval 0.5 --log-level INFO
+# List all scenarios and reusable sequences
+python scenario_runner.py --list
+
+# Validate & print flattened execution preview (without modifying any tags)
+python scenario_runner.py --validate ReplayTwoPoints
+
+# Run against a live running simulator
+python scenario_runner.py --api http://127.0.0.1:8080 --run ReplayTwoPoints
+
+# Run AT-02 motor replay at 10x speed against the live simulator
+python scenario_runner.py --api http://127.0.0.1:8080 --run AT02_MotorReplay --time-scale 0.1
 ```
 
-### 3. Run the test client (in another terminal)
+### 4. Run Acceptance Tests & Smoke Client
 
 ```bash
-source .venv/bin/activate
+# Full automated acceptance suite (OPC UA, SIM-01..08, RS/TR scenarios, AT-01, AT-02, Web API)
+python -m unittest discover -s tests -v
+
+# Quick OPC UA client smoke test (while server.py is running)
 python test_client.py
 ```
 
-## Address Space & Node Reference
+## OPC DA Compatibility Note (OPC-02)
 
-All custom nodes live under `Objects/PlantSimulator` with deterministic string NodeIds (`ns=2;s=...`).
+Classic **OPC DA** uses Windows COM/DCOM and cannot run natively on Linux or macOS. To connect an OPC DA HMI to this simulator:
 
-### Environment
+1. Run `server.py` (on Windows, Linux, or macOS).
+2. On the Windows host serving the HMI, configure an OPC UA-to-DA proxy/wrapper per **OPC UA Part 8, Annex A.4** pointing at this server's OPC UA endpoint.
+3. Import the deterministic `daItemId` ↔ `opcuaNodeId` table from `logs/opc_da_proxy_map.json` (or `GET /api/da-map`) so both interfaces read/write the exact same underlying tags.
 
-| NodeId (`s=...`) | Type | Access | Description |
-|---|---|---|---|
-| `Environment.Temperature` | Double | Read | Ambient temperature (°C), oscillates around `TemperatureSetpoint` |
-| `Environment.TemperatureSetpoint` | Double | Read/Write | Base target ambient temperature (°C) |
-| `Environment.Humidity` | Double | Read | Relative humidity (%) |
-| `Environment.Pressure` | Double | Read | Barometric pressure (bar) |
+## Supported Scenario Operations (Safe Allowlist)
 
-### Motors (`Motor1`, `Motor2`)
+Scenario JSON files (`schemaVersion: 1`) never execute arbitrary Python. Allowed `op` values:
 
-Replace `<M>` with `Motor1` or `Motor2`.
+`getTag`, `setTag`, `setTags`, `setPlug`, `wait`, `waitUntil`, `rampTag`, `repeat`, `assertTag`, `log`, `call`, `setRoute`.
 
-| NodeId (`s=...`) | Type | Access | Description |
-|---|---|---|---|
-| `Motors.<M>.Running` | Boolean | Read/Write | Run command / state (starts/stops motor) |
-| `Motors.<M>.TargetSpeedRPM` | Double | Read/Write | Target speed setpoint (0–3600 RPM) |
-| `Motors.<M>.SpeedRPM` | Double | Read | Measured shaft speed (ramps smoothly) |
-| `Motors.<M>.CurrentAmps` | Double | Read | Simulated electrical current draw (A) |
-| `Motors.<M>.BearingTemp` | Double | Read | Bearing temperature (°C); triggers fault above configured threshold |
-| `Motors.<M>.Fault` | Boolean | Read/Write | Active fault status (forces motor off when `true`) |
-| `Motors.<M>.RuntimeHours` | Double | Read | Accumulated runtime (hours) |
-| `Motors.<M>.ResetFault` | Method | Call | Clears active fault and cools bearing temperature |
-
-### Tanks (`Tank1`)
-
-| NodeId (`s=...`) | Type | Access | Description |
-|---|---|---|---|
-| `Tanks.Tank1.LevelPercent` | Double | Read | Tank fill level (%) |
-| `Tanks.Tank1.InletValveOpen` | Boolean | Read/Write | Inlet valve command (auto-closes at ≥99.5%) |
-| `Tanks.Tank1.OutletValveOpen` | Boolean | Read/Write | Outlet valve command (auto-closes at ≤0.5%) |
-| `Tanks.Tank1.FlowRateLPM` | Double | Read | Net flow rate (L/min) |
-| `Tanks.Tank1.FluidTemp` | Double | Read | Fluid temperature (°C) |
-
-### Controls & Events
-
-| NodeId (`s=...`) | Type | Access | Description |
-|---|---|---|---|
-| `Controls.CycleCount` | Int64 | Read | Completed simulation cycles |
-| `Controls.SimulationTimeSec` | Double | Read | Total elapsed simulation time (s) |
-| `Controls.EmergencyStop` | Method | Call | Stops all motors and closes all inlet valves |
-| `Controls.StartAll` | Method | Call | Starts all non-faulted motors |
-| `Controls.ResetSimulation` | Method | Call | Resets counters, motors, and tank to initial defaults |
-
-Custom `PlantEvent` events are emitted on `PlantSimulator` for motor start/stop, faults, high temperature, valve interlocks, and control method calls.
-
-## Connecting External Clients
-
-You can connect with **UaExpert**, **Prosys OPC UA Browser**, **Node-RED (`node-red-contrib-opcua`)**, **Ignition**, or any OPC UA client using:
-
-- **Endpoint URL:** `opc.tcp://<server-host>:4840/freeopcua/server/`
-- **Security Policy:** `None`
-- **Authentication:** Anonymous
-
-> **Note:** Classic **OPC DA** (COM/DCOM) is Windows-only and not included here. If you later need to expose these tags to legacy OPC DA clients, deploy an OPC UA–to–OPC DA wrapper/bridge on a Windows host pointing at this server's endpoint.
+> All railway signalling and train scenarios use fictional equipment IDs on an isolated HMI test bench and are for HMI verification only.

@@ -1,0 +1,173 @@
+{
+  "schemaVersion": 1,
+  "projectName": "Isolated-HMI-TestBench",
+  "description": "Maps logical equipment IDs and plug names to simulated OPC tags, and defines route mappings for SetRoute.",
+  "equipment": {
+    "P101": {
+      "type": "Point",
+      "plugs": {
+        "Direction": "Points.P101.Direction",
+        "LockStatus": "Points.P101.LockStatus",
+        "DetectionFault": "Points.P101.DetectionFault"
+      }
+    },
+    "P205": {
+      "type": "Point",
+      "plugs": {
+        "Direction": "Points.P205.Direction",
+        "LockStatus": "Points.P205.LockStatus",
+        "DetectionFault": "Points.P205.DetectionFault"
+      }
+    },
+    "S101": {
+      "type": "Signal",
+      "plugs": {
+        "Aspect": "Signals.S101.Aspect",
+        "Available": "Signals.S101.Available"
+      }
+    },
+    "S102": {
+      "type": "Signal",
+      "plugs": {
+        "Aspect": "Signals.S102.Aspect",
+        "Available": "Signals.S102.Available"
+      }
+    },
+    "T101": {
+      "type": "Track",
+      "plugs": {
+        "RouteState": "Tracks.T101.RouteState",
+        "Occupancy": "Tracks.T101.Occupancy"
+      }
+    },
+    "T102": {
+      "type": "Track",
+      "plugs": {
+        "RouteState": "Tracks.T102.RouteState",
+        "Occupancy": "Tracks.T102.Occupancy"
+      }
+    },
+    "T103": {
+      "type": "Track",
+      "plugs": {
+        "RouteState": "Tracks.T103.RouteState",
+        "Occupancy": "Tracks.T103.Occupancy"
+      }
+    },
+    "T104": {
+      "type": "Track",
+      "plugs": {
+        "RouteState": "Tracks.T104.RouteState",
+        "Occupancy": "Tracks.T104.Occupancy"
+      }
+    },
+    "R101": {
+      "type": "Route",
+      "plugs": {
+        "State": "Routes.R101.State",
+        "RejectionReason": "Routes.R101.RejectionReason"
+      }
+    },
+    "R102": {
+      "type": "Route",
+      "plugs": {
+        "State": "Routes.R102.State",
+        "RejectionReason": "Routes.R102.RejectionReason"
+      }
+    },
+    "LC10": {
+      "type": "LevelCrossing",
+      "plugs": {
+        "Status": "LevelCrossings.LC10.Status",
+        "Alarm": "LevelCrossings.LC10.Alarm"
+      }
+    },
+    "IXL_AREA1": {
+      "type": "Interlocking",
+      "plugs": {
+        "CommAvailable": "Interlocking.IXL_AREA1.CommAvailable",
+        "DataQuality": "Interlocking.IXL_AREA1.DataQuality"
+      }
+    },
+    "ARS1": {
+      "type": "ARS",
+      "plugs": {
+        "Mode": "ARS.ARS1.Mode",
+        "RouteStatus": "ARS.ARS1.RouteStatus",
+        "TrainGraphPassage": "ARS.ARS1.TrainGraphPassage"
+      }
+    },
+    "ALM_P101": {
+      "type": "Alarm",
+      "plugs": {
+        "Active": "Alarms.ALM_P101.Active",
+        "Acknowledged": "Alarms.ALM_P101.Acknowledged",
+        "Severity": "Alarms.ALM_P101.Severity",
+        "EquipmentId": "Alarms.ALM_P101.EquipmentId",
+        "Message": "Alarms.ALM_P101.Message",
+        "Timestamp": "Alarms.ALM_P101.Timestamp"
+      }
+    },
+    "TR9001": {
+      "type": "Train",
+      "plugs": {
+        "TrainId": "Trains.TR9001.TrainId",
+        "ServiceId": "Trains.TR9001.ServiceId",
+        "Position": "Trains.TR9001.Position",
+        "Direction": "Trains.TR9001.Direction",
+        "LastUpdateTime": "Trains.TR9001.LastUpdateTime",
+        "ScheduledTime": "Trains.TR9001.ScheduledTime",
+        "ActualTime": "Trains.TR9001.ActualTime",
+        "Platform": "Trains.TR9001.Platform",
+        "Hold": "Trains.TR9001.Hold",
+        "DelaySeconds": "Trains.TR9001.DelaySeconds",
+        "TripStatus": "Trains.TR9001.TripStatus",
+        "SuppressedSegment": "Trains.TR9001.SuppressedSegment",
+        "Composition": "Trains.TR9001.Composition",
+        "ReportingStatus": "Trains.TR9001.ReportingStatus",
+        "EntryType": "Trains.TR9001.EntryType"
+      }
+    },
+    "TR9002": {
+      "type": "Train",
+      "plugs": {
+        "TrainId": "Trains.TR9002.TrainId",
+        "ServiceId": "Trains.TR9002.ServiceId",
+        "Position": "Trains.TR9002.Position",
+        "Direction": "Trains.TR9002.Direction",
+        "LastUpdateTime": "Trains.TR9002.LastUpdateTime",
+        "EntryType": "Trains.TR9002.EntryType",
+        "ReportingStatus": "Trains.TR9002.ReportingStatus"
+      }
+    },
+    "MOTOR1": {
+      "type": "Motor",
+      "plugs": {
+        "Running": "MotorRunning",
+        "Speed": "MotorSpeed"
+      }
+    }
+  },
+  "routes": {
+    "R101": {
+      "description": "Main line route R101: tracks T101, T102, source signal S101",
+      "routeStateTag": "Routes.R101.State",
+      "trackSetValues": {
+        "Tracks.T101.RouteState": "RouteSet",
+        "Tracks.T102.RouteState": "RouteSet"
+      },
+      "sourceSignalTag": "Signals.S101.Aspect",
+      "sourceSignalAspect": "Green"
+    },
+    "R102": {
+      "description": "Loop route R102: tracks T103, T104, source signal S102",
+      "routeStateTag": "Routes.R102.State",
+      "trackSetValues": {
+        "Tracks.T103.RouteState": "RouteSet",
+        "Tracks.T104.RouteState": "RouteSet"
+      },
+      "sourceSignalTag": "Signals.S102.Aspect",
+      "sourceSignalAspect": "Green"
+    }
+  }
+}

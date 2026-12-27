@@ -1,0 +1,1046 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OPC Simulator — HMI Test Bench</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #171e26;
+      --panel-2: #1f2934;
+      --border: #2c3846;
+      --text: #e6edf3;
+      --muted: #8b9bb0;
+      --accent: #38bdf8;
+      --accent-dark: #0284c7;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 20px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .endpoint { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+    }
+    .badge.idle { color: var(--muted); }
+    .badge.running { color: var(--accent); border-color: var(--accent); }
+    .badge.passed, .badge.ok { color: var(--ok); border-color: var(--ok); }
+    .badge.failed, .badge.error { color: var(--err); border-color: var(--err); }
+    .badge.stopped, .badge.warn { color: var(--warn); border-color: var(--warn); }
+    nav.tabs {
+      display: flex;
+      gap: 4px;
+      padding: 0 20px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    nav.tabs button {
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      color: var(--muted);
+      padding: 10px 14px;
+      cursor: pointer;
+      font-weight: 500;
+    }
+    nav.tabs button.active { color: var(--text); border-bottom-color: var(--accent); }
+    main { padding: 16px 20px; max-width: 1440px; margin: 0 auto; }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+    .layout-editor {
+      display: grid;
+      grid-template-columns: 270px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 960px) { .layout-editor { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    .card h2, .card h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--text); }
+    .sidebar-section { margin-bottom: 14px; }
+    .sidebar-head {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 6px; font-size: 11px; text-transform: uppercase; color: var(--muted); letter-spacing: .04em;
+    }
+    .item-list { display: flex; flex-direction: column; gap: 3px; max-height: 300px; overflow-y: auto; }
+    .item-btn {
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text);
+      padding: 6px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-family: var(--mono);
+      font-size: 12px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .item-btn:hover { background: var(--panel-2); }
+    .item-btn.active { background: rgba(56,189,248,0.14); border-color: var(--accent); color: var(--accent); }
+    button.btn {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    button.btn:hover { border-color: var(--muted); }
+    button.btn.primary { background: var(--accent-dark); border-color: var(--accent); color: #fff; }
+    button.btn.success { background: #166534; border-color: var(--ok); color: #fff; }
+    button.btn.danger { background: #7f1d1d; border-color: var(--err); color: #fff; }
+    button.btn.sm { padding: 3px 8px; font-size: 11px; }
+    input, select, textarea {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 5px;
+      padding: 5px 8px;
+      font-size: 12px;
+      font-family: inherit;
+    }
+    input.mono, select.mono { font-family: var(--mono); }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .spacer { flex: 1; }
+    .step-card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px;
+      margin-bottom: 8px;
+    }
+    .step-card.has-error { border-color: var(--err); background: rgba(239,68,68,0.08); }
+    .step-head {
+      display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap;
+    }
+    .step-num {
+      font-family: var(--mono); font-size: 11px; font-weight: 700;
+      padding: 2px 6px; border-radius: 4px; background: var(--bg); color: var(--accent);
+    }
+    .step-fields { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .field { display: flex; flex-direction: column; gap: 3px; }
+    .field label { font-size: 10px; color: var(--muted); text-transform: uppercase; }
+    .issue-box {
+      border: 1px solid var(--err);
+      background: rgba(239,68,68,0.1);
+      color: #fecaca;
+      border-radius: 6px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+    }
+    .ok-box {
+      border: 1px solid var(--ok);
+      background: rgba(34,197,94,0.1);
+      color: #bbf7d0;
+      border-radius: 6px;
+      padding: 8px 12px;
+      margin-bottom: 12px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td {
+      text-align: left;
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-size: 11px; text-transform: uppercase; position: sticky; top: 0; background: var(--panel); }
+    td.mono { font-family: var(--mono); font-size: 11px; }
+    .table-wrap { max-height: 460px; overflow: auto; }
+    .pill-ro { color: var(--muted); border: 1px solid var(--border); padding: 1px 5px; border-radius: 4px; font-size: 10px; }
+    .pill-rw { color: var(--accent); border: 1px solid var(--accent); padding: 1px 5px; border-radius: 4px; font-size: 10px; }
+    .toast {
+      position: fixed; bottom: 16px; right: 16px;
+      background: var(--panel-2); border: 1px solid var(--accent);
+      color: var(--text); padding: 10px 14px; border-radius: 8px;
+      font-size: 12px; display: none; z-index: 100;
+    }
+    .param-row { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>OPC Simulator — HMI Test Bench</h1>
+      <span id="statusBadge" class="badge idle">idle</span>
+    </div>
+    <div>
+      <span id="endpointText" class="endpoint">Connecting...</span>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="active" data-tab="editor">Step Editor</button>
+    <button data-tab="tags">Live Tags</button>
+    <button data-tab="logs">Run Log (<span id="logCount">0</span>)</button>
+    <button data-tab="damap">OPC DA Map</button>
+  </nav>
+
+  <main>
+    <!-- TAB 1: NO-CODE STEP EDITOR -->
+    <section id="tab-editor" class="tab-pane active">
+      <div class="layout-editor">
+        <aside class="card">
+          <div class="sidebar-section">
+            <div class="sidebar-head">
+              <span>Scenarios</span>
+              <button class="btn sm" onclick="addEntry('scenario')">+ New</button>
+            </div>
+            <div id="scenarioList" class="item-list"></div>
+          </div>
+          <div class="sidebar-section">
+            <div class="sidebar-head">
+              <span>Reusable Sequences</span>
+              <button class="btn sm" onclick="addEntry('sequence')">+ New</button>
+            </div>
+            <div id="sequenceList" class="item-list"></div>
+          </div>
+        </aside>
+
+        <div>
+          <div class="card">
+            <div class="toolbar">
+              <strong id="editorTitle" style="font-family:var(--mono);font-size:14px;">Select a scenario</strong>
+              <span class="spacer"></span>
+              <button class="btn" onclick="addStep()">+ Add Step</button>
+              <button class="btn" onclick="deleteActiveEntry()">Delete</button>
+              <button class="btn primary" onclick="saveDocument()">Save JSON</button>
+            </div>
+
+            <div class="toolbar" id="runnerControls">
+              <button class="btn" onclick="validateAndPreview()">Validate &amp; Preview</button>
+              <button class="btn success" onclick="startScenario()">▶ Start Scenario</button>
+              <button class="btn danger" onclick="stopScenario()">■ Stop</button>
+              <button class="btn" onclick="resetSimulator()">↺ Reset Tags</button>
+              <span class="spacer"></span>
+              <label style="color:var(--muted);font-size:11px;">Speed:</label>
+              <select id="timeScale">
+                <option value="1.0">1× (Real-time)</option>
+                <option value="0.25">4× Faster</option>
+                <option value="0.1">10× Faster</option>
+              </select>
+            </div>
+
+            <div id="validationFeedback"></div>
+
+            <div id="paramsEditor" style="display:none; margin-bottom:12px; padding:10px; background:var(--bg); border:1px solid var(--border); border-radius:6px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <span style="font-size:11px;color:var(--muted);text-transform:uppercase;">Sequence Parameters</span>
+                <button class="btn sm" onclick="addParameter()">+ Add Param</button>
+              </div>
+              <div id="paramsList"></div>
+            </div>
+
+            <div id="stepsContainer"></div>
+          </div>
+
+          <div class="card" id="previewCard" style="display:none;">
+            <h3 id="previewHeading">Expanded Execution Preview</h3>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Source</th>
+                    <th>Step</th>
+                    <th>Op</th>
+                    <th>Resolved Action / Tag</th>
+                    <th>Value</th>
+                    <th>Delay (ms)</th>
+                  </tr>
+                </thead>
+                <tbody id="previewBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: LIVE TAGS -->
+    <section id="tab-tags" class="tab-pane">
+      <div class="card">
+        <div class="toolbar">
+          <input id="tagFilter" placeholder="Filter tags by ID, group, or DA item ID..." style="width:300px;" oninput="renderTags()" />
+          <button class="btn" onclick="resetSimulator()">↺ Reset All Tags</button>
+          <span class="spacer"></span>
+          <span style="color:var(--muted);font-size:11px;">Auto-refreshes every 1s</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Tag ID (OPC UA NodeId)</th>
+                <th>Group</th>
+                <th>Type</th>
+                <th>Access</th>
+                <th>Current Value</th>
+                <th>Initial</th>
+                <th>Quick Set (Sim)</th>
+              </tr>
+            </thead>
+            <tbody id="tagsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: RUN LOG -->
+    <section id="tab-logs" class="tab-pane">
+      <div class="card">
+        <div class="toolbar">
+          <button class="btn" onclick="refreshLogs()">Refresh</button>
+          <button class="btn" onclick="clearLogs()">Clear Log View</button>
+          <button class="btn" onclick="downloadLogs()">Download JSONL</button>
+          <span class="spacer"></span>
+          <span id="logFileLabel" class="endpoint"></span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Status</th>
+                <th>Scenario</th>
+                <th>Source / Step</th>
+                <th>Op</th>
+                <th>Tag</th>
+                <th>Value</th>
+                <th>Message</th>
+              </tr>
+            </thead>
+            <tbody id="logsBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: OPC DA MAP -->
+    <section id="tab-damap" class="tab-pane">
+      <div class="card">
+        <h2>OPC UA-to-DA Proxy Item Mapping (OPC-02 / Part 8 Annex A.4)</h2>
+        <p style="color:var(--muted);margin-top:0;">
+          Every simulated tag exposes a deterministic 1-to-1 mapping between its OPC UA NodeId and OPC DA Item ID.
+          On Windows, point any COM UA Proxy for DA Client at this server's OPC UA endpoint.
+        </p>
+        <div class="toolbar">
+          <button class="btn" onclick="downloadDaMap()">Download Mapping JSON</button>
+          <span id="daPlatformInfo" class="endpoint"></span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>OPC DA Item ID</th>
+                <th>OPC UA NodeId</th>
+                <th>Type</th>
+                <th>Access</th>
+                <th>Description</th>
+              </tr>
+            </thead>
+            <tbody id="daMapBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const OPS = ["setPlug", "setTag", "setTags", "wait", "waitUntil", "rampTag", "repeat", "assertTag", "log", "call", "setRoute", "getTag"];
+    const PARAM_TYPES = ["equipmentId", "routeId", "tag", "integer", "number", "string", "boolean"];
+
+    let doc = { schemaVersion: 1, sequences: {}, scenarios: {} };
+    let mapping = { equipment: {}, routes: {} };
+    let tags = [];
+    let tagById = {};
+    let daMapData = null;
+    let logsData = [];
+    let activeKind = "scenario"; // "scenario" | "sequence"
+    let activeName = "";
+    let lastIssues = [];
+
+    function esc(v) {
+      return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => el.style.display = "none", 2600);
+    }
+
+    document.querySelectorAll("nav.tabs button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("nav.tabs button").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+        if (btn.dataset.tab === "damap") loadDaMap();
+        if (btn.dataset.tab === "logs") refreshLogs();
+      });
+    });
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { "Content-Type": "application/json" },
+        ...opts
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok && !data.validation) throw new Error(data.error || ("HTTP " + res.status));
+      return { ok: res.ok, status: res.status, data };
+    }
+
+    async function init() {
+      const [statusRes, tagsRes, mapRes, scRes] = await Promise.all([
+        api("/api/status"),
+        api("/api/tags"),
+        api("/api/mapping"),
+        api("/api/scenarios"),
+      ]);
+      updateStatusUI(statusRes.data);
+      tags = tagsRes.data.tags;
+      tagById = Object.fromEntries(tags.map(t => [t.id, t]));
+      mapping = mapRes.data;
+      doc = scRes.data;
+
+      const firstSc = Object.keys(doc.scenarios)[0];
+      if (firstSc) { activeKind = "scenario"; activeName = firstSc; }
+      renderSidebar();
+      renderEditor();
+      renderTags();
+      refreshLogs();
+
+      setInterval(pollLive, 1000);
+    }
+
+    async function pollLive() {
+      try {
+        const [st, tg] = await Promise.all([api("/api/status"), api("/api/tags")]);
+        updateStatusUI(st.data);
+        tags = tg.data.tags;
+        tagById = Object.fromEntries(tags.map(t => [t.id, t]));
+        if (document.getElementById("tab-tags").classList.contains("active")) renderTags();
+        if (document.getElementById("tab-logs").classList.contains("active") || st.data.engine.status === "running") {
+          refreshLogs();
+        }
+      } catch (_) {}
+    }
+
+    function updateStatusUI(data) {
+      const eng = data.engine;
+      const badge = document.getElementById("statusBadge");
+      badge.textContent = eng.status + (eng.activeScenario ? ` · ${eng.activeScenario}` : "");
+      badge.className = "badge " + eng.status;
+      document.getElementById("endpointText").textContent = `${data.opcuaEndpoint} (ns=${data.namespaceIndex})`;
+      document.getElementById("logCount").textContent = eng.logCount;
+      document.getElementById("logFileLabel").textContent = eng.logFile || "";
+    }
+
+    function getActiveSteps() {
+      if (activeKind === "scenario") {
+        const entry = doc.scenarios[activeName];
+        if (Array.isArray(entry)) return entry;
+        if (entry && Array.isArray(entry.steps)) return entry.steps;
+        return [];
+      }
+      return doc.sequences[activeName]?.steps || [];
+    }
+
+    function renderSidebar() {
+      const scList = document.getElementById("scenarioList");
+      scList.innerHTML = Object.keys(doc.scenarios).sort().map(name => `
+        <button class="item-btn ${activeKind === 'scenario' && activeName === name ? 'active' : ''}"
+          onclick="selectEntry('scenario','${esc(name)}')">${esc(name)}</button>
+      `).join("");
+
+      const seqList = document.getElementById("sequenceList");
+      seqList.innerHTML = Object.keys(doc.sequences).sort().map(name => `
+        <button class="item-btn ${activeKind === 'sequence' && activeName === name ? 'active' : ''}"
+          onclick="selectEntry('sequence','${esc(name)}')">${esc(name)}</button>
+      `).join("");
+    }
+
+    function selectEntry(kind, name) {
+      activeKind = kind;
+      activeName = name;
+      lastIssues = [];
+      document.getElementById("validationFeedback").innerHTML = "";
+      document.getElementById("previewCard").style.display = "none";
+      renderSidebar();
+      renderEditor();
+    }
+
+    function addEntry(kind) {
+      const name = prompt(`Enter new ${kind} name:`);
+      if (!name || !name.trim()) return;
+      const clean = name.trim();
+      if (kind === "scenario") {
+        if (doc.scenarios[clean]) return toast("Scenario already exists");
+        doc.scenarios[clean] = [];
+      } else {
+        if (doc.sequences[clean]) return toast("Sequence already exists");
+        doc.sequences[clean] = { parameters: { point: "equipmentId", delayMs: "integer" }, steps: [] };
+      }
+      selectEntry(kind, clean);
+    }
+
+    function deleteActiveEntry() {
+      if (!activeName) return;
+      if (!confirm(`Delete ${activeKind} "${activeName}"?`)) return;
+      if (activeKind === "scenario") delete doc.scenarios[activeName];
+      else delete doc.sequences[activeName];
+      const next = Object.keys(doc.scenarios)[0] || Object.keys(doc.sequences)[0] || "";
+      activeKind = doc.scenarios[next] ? "scenario" : "sequence";
+      activeName = next;
+      renderSidebar();
+      renderEditor();
+    }
+
+    function renderParams() {
+      const box = document.getElementById("paramsEditor");
+      if (activeKind !== "sequence" || !doc.sequences[activeName]) {
+        box.style.display = "none";
+        return;
+      }
+      box.style.display = "block";
+      const params = doc.sequences[activeName].parameters || {};
+      const list = document.getElementById("paramsList");
+      list.innerHTML = Object.entries(params).map(([k, t]) => `
+        <div class="param-row">
+          <input class="mono" value="${esc(k)}" onchange="renameParam('${esc(k)}', this.value)" style="width:160px;" />
+          <select onchange="updateParamType('${esc(k)}', this.value)">
+            ${PARAM_TYPES.map(pt => `<option value="${pt}" ${pt === t ? "selected" : ""}>${pt}</option>`).join("")}
+          </select>
+          <button class="btn sm danger" onclick="removeParam('${esc(k)}')">×</button>
+        </div>
+      `).join("") || `<span style="color:var(--muted);font-size:11px;">No parameters</span>`;
+    }
+
+    function addParameter() {
+      const pname = prompt("Parameter name:");
+      if (!pname || !pname.trim()) return;
+      const seq = doc.sequences[activeName];
+      seq.parameters = seq.parameters || {};
+      seq.parameters[pname.trim()] = "string";
+      renderParams();
+      renderEditor();
+    }
+    function renameParam(oldKey, newKey) {
+      const seq = doc.sequences[activeName];
+      newKey = newKey.trim();
+      if (!newKey || newKey === oldKey) return;
+      const val = seq.parameters[oldKey];
+      delete seq.parameters[oldKey];
+      seq.parameters[newKey] = val;
+      renderParams();
+      renderEditor();
+    }
+    function updateParamType(key, type) {
+      doc.sequences[activeName].parameters[key] = type;
+    }
+    function removeParam(key) {
+      delete doc.sequences[activeName].parameters[key];
+      renderParams();
+      renderEditor();
+    }
+
+    function parseTypedValue(raw, tagDef) {
+      if (tagDef) {
+        if (tagDef.dataType === "Boolean") return raw === "true" || raw === true;
+        if (tagDef.dataType === "Int32" || tagDef.dataType === "Int64") {
+          const n = Number(raw);
+          return Number.isInteger(n) ? n : raw;
+        }
+        if (tagDef.dataType === "Double") {
+          const n = Number(raw);
+          return Number.isNaN(n) ? raw : n;
+        }
+        return String(raw);
+      }
+      if (raw === "true") return true;
+      if (raw === "false") return false;
+      if (raw !== "" && !Number.isNaN(Number(raw))) return Number(raw);
+      return raw;
+    }
+
+    function renderValueInput(currentVal, tagDef, onChangeExpr) {
+      if (tagDef && tagDef.dataType === "Boolean") {
+        return `<select onchange="${onChangeExpr.replace('VAL', "this.value==='true'")}">
+          <option value="true" ${currentVal === true ? "selected" : ""}>true</option>
+          <option value="false" ${currentVal === false ? "selected" : ""}>false</option>
+        </select>`;
+      }
+      if (tagDef && tagDef.enumValues && tagDef.enumValues.length) {
+        return `<select class="mono" onchange="${onChangeExpr.replace('VAL', 'this.value')}">
+          ${tagDef.enumValues.map(ev => `<option value="${esc(ev)}" ${currentVal === ev ? "selected" : ""}>${esc(ev)}</option>`).join("")}
+        </select>`;
+      }
+      return `<input class="mono" value="${esc(currentVal)}" style="width:150px;" onchange="${onChangeExpr.replace('VAL', 'this.value')}" />`;
+    }
+
+    function renderEditor() {
+      document.getElementById("editorTitle").textContent = activeName ? `${activeKind === 'sequence' ? 'Sequence' : 'Scenario'}: ${activeName}` : "None selected";
+      document.getElementById("runnerControls").style.display = activeKind === "scenario" ? "flex" : "none";
+      renderParams();
+
+      const steps = getActiveSteps();
+      const container = document.getElementById("stepsContainer");
+      const seqParams = activeKind === "sequence" ? Object.keys(doc.sequences[activeName]?.parameters || {}) : [];
+      const eqKeys = Object.keys(mapping.equipment || {}).sort();
+      const routeKeys = Object.keys(mapping.routes || {}).sort();
+      const seqKeys = Object.keys(doc.sequences || {}).sort();
+
+      container.innerHTML = steps.map((step, i) => {
+        const hasErr = lastIssues.some(is => is.step === (i + 1) && is.location === `${activeKind}:${activeName}`);
+        let fieldsHtml = "";
+
+        if (step.op === "setPlug") {
+          const useEqParam = Boolean(step.equipmentParam);
+          const eqVal = useEqParam ? step.equipmentParam : (step.equipment || eqKeys[0] || "");
+          const plugs = useEqParam
+            ? [...new Set(Object.values(mapping.equipment).flatMap(e => Object.keys(e.plugs || {})))].sort()
+            : Object.keys(mapping.equipment[eqVal]?.plugs || {}).sort();
+          const resolvedTagId = !useEqParam ? mapping.equipment[eqVal]?.plugs?.[step.plug] : null;
+          const tdef = resolvedTagId ? tagById[resolvedTagId] : null;
+          fieldsHtml = `
+            <div class="field"><label>Equipment</label>
+              <select class="mono" onchange="setStepEquipment(${i}, this.value)">
+                ${seqParams.length ? `<optgroup label="Parameters">${seqParams.map(p => `<option value="param:${esc(p)}" ${step.equipmentParam === p ? 'selected' : ''}>param: ${esc(p)}</option>`).join("")}</optgroup>` : ""}
+                <optgroup label="Equipment">${eqKeys.map(e => `<option value="${esc(e)}" ${!useEqParam && step.equipment === e ? 'selected' : ''}>${esc(e)}</option>`).join("")}</optgroup>
+              </select>
+            </div>
+            <div class="field"><label>Plug</label>
+              <select class="mono" onchange="updateStep(${i}, 'plug', this.value)">
+                ${plugs.map(p => `<option value="${esc(p)}" ${step.plug === p ? 'selected' : ''}>${esc(p)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field"><label>Value ${step.valueParam ? '(param)' : ''}</label>
+              ${step.valueParam
+                ? `<input class="mono" value="${esc(step.valueParam)}" onchange="updateStep(${i}, 'valueParam', this.value)" style="width:120px;" />`
+                : renderValueInput(step.value ?? "", tdef, `setStepTypedVal(${i}, 'value', VAL, '${esc(resolvedTagId || "")}')`)}
+            </div>
+            ${resolvedTagId ? `<div class="field"><label>Resolved Tag</label><span class="mono" style="color:var(--muted);padding:6px 0;">${esc(resolvedTagId)}</span></div>` : ""}
+          `;
+        } else if (step.op === "setTag" || step.op === "assertTag") {
+          const valKey = step.op === "setTag" ? "value" : "expected";
+          const tdef = tagById[step.tag];
+          fieldsHtml = `
+            <div class="field"><label>Tag</label>
+              <select class="mono" onchange="updateStep(${i}, 'tag', this.value)">
+                ${tags.map(t => `<option value="${esc(t.id)}" ${step.tag === t.id ? 'selected' : ''}>${esc(t.id)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field"><label>${valKey}</label>
+              ${renderValueInput(step[valKey] ?? "", tdef, `setStepTypedVal(${i}, '${valKey}', VAL, '${esc(step.tag || "")}')`)}
+            </div>
+          `;
+        } else if (step.op === "setTags") {
+          fieldsHtml = `
+            <div class="field" style="flex:1;"><label>Tag → Value JSON Object</label>
+              <input class="mono" style="width:100%;" value="${esc(JSON.stringify(step.values || {}))}"
+                onchange="setStepJson(${i}, 'values', this.value)" />
+            </div>`;
+        } else if (step.op === "wait") {
+          const useParam = Boolean(step.durationMsParam);
+          fieldsHtml = `
+            <div class="field"><label>Delay Mode</label>
+              <select onchange="toggleWaitMode(${i}, this.value)">
+                <option value="fixed" ${!useParam ? 'selected' : ''}>Fixed ms</option>
+                ${seqParams.map(p => `<option value="param:${esc(p)}" ${step.durationMsParam === p ? 'selected' : ''}>param: ${esc(p)}</option>`).join("")}
+              </select>
+            </div>
+            ${!useParam ? `<div class="field"><label>Duration (ms)</label>
+              <input type="number" min="0" step="100" value="${esc(step.durationMs ?? 500)}" style="width:120px;"
+                onchange="updateStep(${i}, 'durationMs', Number(this.value))" /></div>` : ""}
+          `;
+        } else if (step.op === "waitUntil") {
+          const tdef = tagById[step.tag];
+          fieldsHtml = `
+            <div class="field"><label>Tag</label>
+              <select class="mono" onchange="updateStep(${i}, 'tag', this.value)">
+                ${tags.map(t => `<option value="${esc(t.id)}" ${step.tag === t.id ? 'selected' : ''}>${esc(t.id)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field"><label>Expected</label>
+              ${renderValueInput(step.expected ?? "", tdef, `setStepTypedVal(${i}, 'expected', VAL, '${esc(step.tag || "")}')`)}
+            </div>
+            <div class="field"><label>Timeout (ms)</label>
+              <input type="number" min="1" value="${esc(step.timeoutMs ?? 2000)}" style="width:100px;"
+                onchange="updateStep(${i}, 'timeoutMs', Number(this.value))" />
+            </div>
+          `;
+        } else if (step.op === "rampTag") {
+          const numTags = tags.filter(t => ["Int32", "Int64", "Double"].includes(t.dataType));
+          fieldsHtml = `
+            <div class="field"><label>Numeric Tag</label>
+              <select class="mono" onchange="updateStep(${i}, 'tag', this.value)">
+                ${numTags.map(t => `<option value="${esc(t.id)}" ${step.tag === t.id ? 'selected' : ''}>${esc(t.id)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field"><label>Target</label>
+              <input type="number" value="${esc(step.target ?? 0)}" style="width:90px;" onchange="updateStep(${i}, 'target', Number(this.value))" />
+            </div>
+            <div class="field"><label>Duration (ms)</label>
+              <input type="number" min="0" value="${esc(step.durationMs ?? 1000)}" style="width:100px;" onchange="updateStep(${i}, 'durationMs', Number(this.value))" />
+            </div>
+            <div class="field"><label>Interval (ms)</label>
+              <input type="number" min="10" value="${esc(step.intervalMs ?? 100)}" style="width:100px;" onchange="updateStep(${i}, 'intervalMs', Number(this.value))" />
+            </div>
+          `;
+        } else if (step.op === "log") {
+          fieldsHtml = `<div class="field" style="flex:1;"><label>Message</label>
+            <input style="width:100%;" value="${esc(step.message ?? "")}" onchange="updateStep(${i}, 'message', this.value)" /></div>`;
+        } else if (step.op === "setRoute") {
+          fieldsHtml = `
+            <div class="field"><label>Route ID</label>
+              <select class="mono" onchange="setRouteVal(${i}, this.value)">
+                ${seqParams.map(p => `<option value="param:${esc(p)}" ${step.routeIdParam === p ? 'selected' : ''}>param: ${esc(p)}</option>`).join("")}
+                ${routeKeys.map(r => `<option value="${esc(r)}" ${step.routeId === r ? 'selected' : ''}>${esc(r)}</option>`).join("")}
+              </select>
+            </div>`;
+        } else if (step.op === "getTag") {
+          fieldsHtml = `
+            <div class="field"><label>Tag</label>
+              <select class="mono" onchange="updateStep(${i}, 'tag', this.value)">
+                ${tags.map(t => `<option value="${esc(t.id)}" ${step.tag === t.id ? 'selected' : ''}>${esc(t.id)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field"><label>Store As (optional)</label>
+              <input class="mono" value="${esc(step.storeAs || "")}" style="width:120px;" onchange="updateStep(${i}, 'storeAs', this.value)" />
+            </div>`;
+        } else if (step.op === "call") {
+          const targetSeq = doc.sequences[step.sequence];
+          const params = targetSeq?.parameters || {};
+          fieldsHtml = `
+            <div class="field"><label>Sequence</label>
+              <select class="mono" onchange="setCallSequence(${i}, this.value)">
+                ${seqKeys.map(s => `<option value="${esc(s)}" ${step.sequence === s ? 'selected' : ''}>${esc(s)}</option>`).join("")}
+              </select>
+            </div>
+            ${Object.entries(params).map(([pk, pt]) => `
+              <div class="field"><label>${esc(pk)} (${esc(pt)})</label>
+                ${pt === "equipmentId"
+                  ? `<select class="mono" onchange="setCallArg(${i}, '${esc(pk)}', this.value, '${pt}')">
+                      ${eqKeys.map(e => `<option value="${esc(e)}" ${step.args?.[pk] === e ? 'selected' : ''}>${esc(e)}</option>`).join("")}
+                    </select>`
+                  : pt === "routeId"
+                  ? `<select class="mono" onchange="setCallArg(${i}, '${esc(pk)}', this.value, '${pt}')">
+                      ${routeKeys.map(r => `<option value="${esc(r)}" ${step.args?.[pk] === r ? 'selected' : ''}>${esc(r)}</option>`).join("")}
+                    </select>`
+                  : `<input class="mono" style="width:110px;" value="${esc(step.args?.[pk] ?? "")}" onchange="setCallArg(${i}, '${esc(pk)}', this.value, '${pt}')" />`
+                }
+              </div>
+            `).join("")}
+          `;
+        } else if (step.op === "repeat") {
+          fieldsHtml = `
+            <div class="field"><label>Count</label>
+              <input type="number" min="0" value="${esc(step.count ?? 1)}" style="width:80px;" onchange="updateStep(${i}, 'count', Number(this.value))" />
+            </div>
+            <div class="field" style="flex:1;"><label>Nested Steps (JSON)</label>
+              <input class="mono" style="width:100%;" value="${esc(JSON.stringify(step.steps || []))}" onchange="setStepJson(${i}, 'steps', this.value)" />
+            </div>
+          `;
+        }
+
+        return `
+          <div class="step-card ${hasErr ? 'has-error' : ''}">
+            <div class="step-head">
+              <span class="step-num">#${i + 1}</span>
+              <select class="mono" onchange="changeStepOp(${i}, this.value)">
+                ${OPS.map(op => `<option value="${op}" ${step.op === op ? 'selected' : ''}>${op}</option>`).join("")}
+              </select>
+              <span class="spacer"></span>
+              <button class="btn sm" onclick="moveStep(${i}, -1)" ${i === 0 ? 'disabled' : ''}>↑</button>
+              <button class="btn sm" onclick="moveStep(${i}, 1)" ${i === steps.length - 1 ? 'disabled' : ''}>↓</button>
+              <button class="btn sm" onclick="dupStep(${i})">Duplicate</button>
+              <button class="btn sm danger" onclick="delStep(${i})">×</button>
+            </div>
+            <div class="step-fields">${fieldsHtml}</div>
+          </div>
+        `;
+      }).join("") || `<p style="color:var(--muted);">No steps yet. Click <strong>+ Add Step</strong> to build a sequence.</p>`;
+    }
+
+    function defaultStep(op) {
+      if (op === "setPlug") return { op: "setPlug", equipment: "P101", plug: "Direction", value: "Normal" };
+      if (op === "wait") return { op: "wait", durationMs: 500 };
+      if (op === "call") {
+        const firstSeq = Object.keys(doc.sequences)[0] || "";
+        return { op: "call", sequence: firstSeq, args: {} };
+      }
+      if (op === "setTag") return { op: "setTag", tag: tags[0]?.id || "MotorRunning", value: tags[0]?.initialValue ?? false };
+      if (op === "setTags") return { op: "setTags", values: {} };
+      if (op === "assertTag") return { op: "assertTag", tag: tags[0]?.id || "MotorRunning", expected: tags[0]?.initialValue ?? false };
+      if (op === "waitUntil") return { op: "waitUntil", tag: tags[0]?.id || "MotorRunning", expected: true, timeoutMs: 2000 };
+      if (op === "rampTag") return { op: "rampTag", tag: "MotorSpeed", target: 600, durationMs: 1000, intervalMs: 100 };
+      if (op === "repeat") return { op: "repeat", count: 2, steps: [] };
+      if (op === "setRoute") return { op: "setRoute", routeId: Object.keys(mapping.routes)[0] || "R101" };
+      if (op === "getTag") return { op: "getTag", tag: tags[0]?.id || "MotorSpeed", storeAs: "val" };
+      return { op: "log", message: "Note" };
+    }
+
+    function addStep() { getActiveSteps().push(defaultStep("setPlug")); renderEditor(); }
+    function delStep(i) { getActiveSteps().splice(i, 1); renderEditor(); }
+    function dupStep(i) { const s = getActiveSteps(); s.splice(i + 1, 0, JSON.parse(JSON.stringify(s[i]))); renderEditor(); }
+    function moveStep(i, d) {
+      const s = getActiveSteps();
+      const j = i + d;
+      if (j < 0 || j >= s.length) return;
+      [s[i], s[j]] = [s[j], s[i]];
+      renderEditor();
+    }
+    function changeStepOp(i, op) { getActiveSteps()[i] = defaultStep(op); renderEditor(); }
+    function updateStep(i, k, v) { getActiveSteps()[i][k] = v; renderEditor(); }
+    function setStepTypedVal(i, k, raw, tagId) {
+      getActiveSteps()[i][k] = parseTypedValue(raw, tagById[tagId]);
+      renderEditor();
+    }
+    function setStepEquipment(i, val) {
+      const st = getActiveSteps()[i];
+      if (val.startsWith("param:")) {
+        delete st.equipment;
+        st.equipmentParam = val.slice(6);
+      } else {
+        delete st.equipmentParam;
+        st.equipment = val;
+        const firstPlug = Object.keys(mapping.equipment[val]?.plugs || {})[0];
+        if (firstPlug) st.plug = firstPlug;
+      }
+      renderEditor();
+    }
+    function toggleWaitMode(i, mode) {
+      const st = getActiveSteps()[i];
+      if (mode === "fixed") { delete st.durationMsParam; st.durationMs = st.durationMs ?? 500; }
+      else { delete st.durationMs; st.durationMsParam = mode.slice(6); }
+      renderEditor();
+    }
+    function setRouteVal(i, val) {
+      const st = getActiveSteps()[i];
+      if (val.startsWith("param:")) { delete st.routeId; st.routeIdParam = val.slice(6); }
+      else { delete st.routeIdParam; st.routeId = val; }
+      renderEditor();
+    }
+    function setCallSequence(i, seqName) {
+      const st = getActiveSteps()[i];
+      st.sequence = seqName;
+      st.args = {};
+      renderEditor();
+    }
+    function setCallArg(i, key, val, ptype) {
+      const st = getActiveSteps()[i];
+      st.args = st.args || {};
+      if (ptype === "integer") st.args[key] = parseInt(val, 10);
+      else if (ptype === "number") st.args[key] = Number(val);
+      else if (ptype === "boolean") st.args[key] = val === "true";
+      else st.args[key] = val;
+    }
+    function setStepJson(i, key, text) {
+      try { getActiveSteps()[i][key] = JSON.parse(text); }
+      catch (e) { toast("Invalid JSON: " + e.message); }
+      renderEditor();
+    }
+
+    async function saveDocument() {
+      try {
+        await api("/api/scenarios", { method: "PUT", body: JSON.stringify(doc) });
+        toast("Saved scenarios JSON file");
+      } catch (e) {
+        toast("Save failed: " + e.message);
+      }
+    }
+
+    async function validateAndPreview() {
+      const res = await api("/api/scenarios/validate", {
+        method: "POST",
+        body: JSON.stringify({ scenario: activeName, document: doc })
+      });
+      const v = res.data;
+      lastIssues = v.issues || [];
+      renderEditor();
+
+      const fb = document.getElementById("validationFeedback");
+      if (v.valid) {
+        fb.innerHTML = `<div class="ok-box">✓ Valid scenario — ${v.preview.length} expanded step(s), estimated delay ${v.totalEstimatedDelayMs} ms.</div>`;
+      } else {
+        fb.innerHTML = `<div class="issue-box"><strong>✗ Validation failed (${v.issues.length} issue${v.issues.length > 1 ? 's' : ''}):</strong><ul>` +
+          v.issues.map(is => `<li><code>${esc(is.location)}${is.step ? ' step #' + is.step : ''}</code> [${esc(is.code)}]: ${esc(is.message)}</li>`).join("") +
+          `</ul></div>`;
+      }
+
+      const pc = document.getElementById("previewCard");
+      pc.style.display = "block";
+      document.getElementById("previewHeading").textContent = `Expanded Execution Preview (${v.preview.length} steps, ${v.totalEstimatedDelayMs} ms total delay)`;
+      document.getElementById("previewBody").innerHTML = v.preview.map(p => `
+        <tr>
+          <td class="mono">${p.order}</td>
+          <td class="mono">${esc(p.source)}</td>
+          <td class="mono">${p.step}</td>
+          <td class="mono">${esc(p.op)}</td>
+          <td class="mono">${esc(p.resolvedTag || p.summary)}</td>
+          <td class="mono">${p.resolvedValue !== null && p.resolvedValue !== undefined ? esc(JSON.stringify(p.resolvedValue)) : ""}</td>
+          <td class="mono">${p.delayMs !== null && p.delayMs !== undefined ? p.delayMs : ""}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function startScenario() {
+      await saveDocument();
+      const timeScale = Number(document.getElementById("timeScale").value);
+      const res = await api("/api/scenarios/start", {
+        method: "POST",
+        body: JSON.stringify({ scenario: activeName, resetFirst: true, timeScale })
+      });
+      if (!res.ok && res.data.validation) {
+        lastIssues = res.data.validation.issues || [];
+        renderEditor();
+        validateAndPreview();
+        toast("Scenario rejected by validator");
+        return;
+      }
+      toast(`Started scenario: ${activeName}`);
+      pollLive();
+    }
+
+    async function stopScenario() {
+      await api("/api/scenarios/stop", { method: "POST" });
+      toast("Stop requested");
+      pollLive();
+    }
+
+    async function resetSimulator() {
+      await api("/api/scenarios/reset", { method: "POST" });
+      toast("All tags reset to initial values");
+      pollLive();
+    }
+
+    function renderTags() {
+      const f = (document.getElementById("tagFilter").value || "").toLowerCase();
+      const rows = tags.filter(t => !f || t.id.toLowerCase().includes(f) || t.group.toLowerCase().includes(f) || t.daItemId.toLowerCase().includes(f));
+      document.getElementById("tagsBody").innerHTML = rows.map(t => `
+        <tr>
+          <td class="mono">${esc(t.id)}</td>
+          <td>${esc(t.group)}</td>
+          <td class="mono">${esc(t.dataType)}</td>
+          <td><span class="${t.access === 'rw' ? 'pill-rw' : 'pill-ro'}">${esc(t.access)}</span></td>
+          <td class="mono"><strong>${esc(JSON.stringify(t.value))}</strong>${t.unit ? ' ' + esc(t.unit) : ''}</td>
+          <td class="mono" style="color:var(--muted)">${esc(JSON.stringify(t.initialValue))}</td>
+          <td>
+            <div style="display:flex;gap:4px;">
+              ${renderValueInput(t.value, t, `quickWriteTag('${esc(t.id)}', VAL)`)}
+            </div>
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    async function quickWriteTag(tagId, rawVal) {
+      try {
+        const val = parseTypedValue(rawVal, tagById[tagId]);
+        await api("/api/tags/write", { method: "POST", body: JSON.stringify({ tagId, value: val }) });
+        toast(`Set ${tagId} = ${JSON.stringify(val)}`);
+        pollLive();
+      } catch (e) {
+        toast("Write failed: " + e.message);
+      }
+    }
+
+    async function refreshLogs() {
+      const res = await api("/api/logs");
+      logsData = res.data.logs;
+      document.getElementById("logCount").textContent = res.data.total;
+      document.getElementById("logsBody").innerHTML = [...logsData].reverse().map(l => `
+        <tr>
+          <td class="mono">${esc(l.timestamp)}</td>
+          <td><span class="badge ${esc(l.status)}">${esc(l.status)}</span></td>
+          <td class="mono">${esc(l.scenario)}</td>
+          <td class="mono">${esc(l.sequence)}${l.step ? ' #' + l.step : ''}</td>
+          <td class="mono">${esc(l.op)}</td>
+          <td class="mono">${esc(l.tag || "")}</td>
+          <td class="mono">${l.value !== null && l.value !== undefined ? esc(JSON.stringify(l.value)) : ""}</td>
+          <td>${esc(l.message)}</td>
+        </tr>
+      `).join("");
+    }
+
+    async function clearLogs() {
+      await api("/api/logs/clear", { method: "POST" });
+      refreshLogs();
+    }
+
+    function downloadLogs() {
+      const blob = new Blob([logsData.map(l => JSON.stringify(l)).join("\n") + "\n"], { type: "application/x-ndjson" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "simulator_run_log.jsonl";
+      a.click();
+    }
+
+    async function loadDaMap() {
+      const res = await api("/api/da-map");
+      daMapData = res.data;
+      document.getElementById("daPlatformInfo").textContent =
+        `Platform: ${daMapData.hostPlatform} · Native COM OPC DA: ${daMapData.nativeOpcDaAvailable ? 'Windows host' : 'Use Windows COM UA Proxy'}`;
+      document.getElementById("daMapBody").innerHTML = daMapData.items.map(it => `
+        <tr>
+          <td class="mono">${esc(it.daItemId)}</td>
+          <td class="mono">${esc(it.opcuaNodeId)}</td>
+          <td class="mono">${esc(it.dataType)}</td>
+          <td><span class="${it.access === 'rw' ? 'pill-rw' : 'pill-ro'}">${esc(it.access)}</span></td>
+          <td>${esc(it.description)}</td>
+        </tr>
+      `).join("");
+    }
+
+    function downloadDaMap() {
+      if (!daMapData) return;
+      const blob = new Blob([JSON.stringify(daMapData, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "opc_da_proxy_map.json";
+      a.click();
+    }
+
+    init().catch(err => toast("Init failed: " + err.message));
+  </script>
+</body>
+</html>

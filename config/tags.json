@@ -1,0 +1,605 @@
+{
+  "schemaVersion": 1,
+  "description": "Configurable simulated tags exposed over OPC UA (and mapped 1-to-1 to OPC DA item IDs).",
+  "tags": [
+    {
+      "id": "MotorRunning",
+      "daItemId": "SIM.Motor.MotorRunning",
+      "group": "Motor",
+      "dataType": "Boolean",
+      "initialValue": false,
+      "access": "rw",
+      "description": "Simulated motor run state (AT-02)"
+    },
+    {
+      "id": "MotorSpeed",
+      "daItemId": "SIM.Motor.MotorSpeed",
+      "group": "Motor",
+      "dataType": "Double",
+      "initialValue": 0.0,
+      "access": "ro",
+      "unit": "rpm",
+      "description": "Simulated motor speed feedback in rpm (AT-02, read-only to HMI)"
+    },
+    {
+      "id": "Test.WritableCommand",
+      "daItemId": "SIM.Test.WritableCommand",
+      "group": "Test",
+      "dataType": "String",
+      "initialValue": "IDLE",
+      "access": "rw",
+      "description": "Writable HMI test tag (AT-01)"
+    },
+    {
+      "id": "Test.ReadOnlyStatus",
+      "daItemId": "SIM.Test.ReadOnlyStatus",
+      "group": "Test",
+      "dataType": "String",
+      "initialValue": "READY",
+      "access": "ro",
+      "description": "Read-only HMI test tag; HMI writes must be rejected (AT-01)"
+    },
+    {
+      "id": "Environment.Temperature",
+      "daItemId": "SIM.Environment.Temperature",
+      "group": "Environment",
+      "dataType": "Double",
+      "initialValue": 24.0,
+      "access": "ro",
+      "unit": "degC",
+      "description": "Simulated ambient temperature"
+    },
+    {
+      "id": "Environment.TemperatureSetpoint",
+      "daItemId": "SIM.Environment.TemperatureSetpoint",
+      "group": "Environment",
+      "dataType": "Double",
+      "initialValue": 24.0,
+      "access": "rw",
+      "unit": "degC",
+      "description": "Writable temperature setpoint"
+    },
+    {
+      "id": "Points.P101.Direction",
+      "daItemId": "SIM.Points.P101.Direction",
+      "group": "Points",
+      "dataType": "String",
+      "initialValue": "Unknown",
+      "access": "ro",
+      "enumValues": ["Normal", "Reverse", "OutOfCorrespondence", "Unknown"],
+      "description": "Point P101 position feedback (fictional test fixture)"
+    },
+    {
+      "id": "Points.P101.LockStatus",
+      "daItemId": "SIM.Points.P101.LockStatus",
+      "group": "Points",
+      "dataType": "String",
+      "initialValue": "Unlocked",
+      "access": "ro",
+      "enumValues": ["Locked", "Unlocked"],
+      "description": "Point P101 lock status feedback"
+    },
+    {
+      "id": "Points.P101.DetectionFault",
+      "daItemId": "SIM.Points.P101.DetectionFault",
+      "group": "Points",
+      "dataType": "Boolean",
+      "initialValue": false,
+      "access": "ro",
+      "description": "Point P101 loss-of-detection fault indication"
+    },
+    {
+      "id": "Points.P205.Direction",
+      "daItemId": "SIM.Points.P205.Direction",
+      "group": "Points",
+      "dataType": "String",
+      "initialValue": "Unknown",
+      "access": "ro",
+      "enumValues": ["Normal", "Reverse", "OutOfCorrespondence", "Unknown"],
+      "description": "Point P205 position feedback (fictional test fixture)"
+    },
+    {
+      "id": "Points.P205.LockStatus",
+      "daItemId": "SIM.Points.P205.LockStatus",
+      "group": "Points",
+      "dataType": "String",
+      "initialValue": "Unlocked",
+      "access": "ro",
+      "enumValues": ["Locked", "Unlocked"],
+      "description": "Point P205 lock status feedback"
+    },
+    {
+      "id": "Points.P205.DetectionFault",
+      "daItemId": "SIM.Points.P205.DetectionFault",
+      "group": "Points",
+      "dataType": "Boolean",
+      "initialValue": false,
+      "access": "ro",
+      "description": "Point P205 loss-of-detection fault indication"
+    },
+    {
+      "id": "Tracks.T101.RouteState",
+      "daItemId": "SIM.Tracks.T101.RouteState",
+      "group": "Tracks",
+      "dataType": "String",
+      "initialValue": "Clear",
+      "access": "ro",
+      "enumValues": ["Clear", "RouteSet", "Released"],
+      "description": "Track T101 route locking state"
+    },
+    {
+      "id": "Tracks.T101.Occupancy",
+      "daItemId": "SIM.Tracks.T101.Occupancy",
+      "group": "Tracks",
+      "dataType": "String",
+      "initialValue": "Clear",
+      "access": "ro",
+      "enumValues": ["Clear", "Occupied", "Unavailable"],
+      "description": "Track T101 occupancy detection state"
+    },
+    {
+      "id": "Tracks.T102.RouteState",
+      "daItemId": "SIM.Tracks.T102.RouteState",
+      "group": "Tracks",
+      "dataType": "String",
+      "initialValue": "Clear",
+      "access": "ro",
+      "enumValues": ["Clear", "RouteSet", "Released"],
+      "description": "Track T102 route locking state"
+    },
+    {
+      "id": "Tracks.T102.Occupancy",
+      "daItemId": "SIM.Tracks.T102.Occupancy",
+      "group": "Tracks",
+      "dataType": "String",
+      "initialValue": "Clear",
+      "access": "ro",
+      "enumValues": ["Clear", "Occupied", "Unavailable"],
+      "description": "Track T102 occupancy detection state"
+    },
+    {
+      "id": "Tracks.T103.RouteState",
+      "daItemId": "SIM.Tracks.T103.RouteState",
+      "group": "Tracks",
+      "dataType": "String",
+      "initialValue": "Clear",
+      "access": "ro",
+      "enumValues": ["Clear", "RouteSet", "Released"],
+      "description": "Track T103 route locking state"
+    },
+    {
+      "id": "Tracks.T103.Occupancy",
+      "daItemId": "SIM.Tracks.T103.Occupancy",
+      "group": "Tracks",
+      "dataType": "String",
+      "initialValue": "Clear",
+      "access": "ro",
+      "enumValues": ["Clear", "Occupied", "Unavailable"],
+      "description": "Track T103 occupancy detection state"
+    },
+    {
+      "id": "Tracks.T104.RouteState",
+      "daItemId": "SIM.Tracks.T104.RouteState",
+      "group": "Tracks",
+      "dataType": "String",
+      "initialValue": "Clear",
+      "access": "ro",
+      "enumValues": ["Clear", "RouteSet", "Released"],
+      "description": "Track T104 route locking state"
+    },
+    {
+      "id": "Tracks.T104.Occupancy",
+      "daItemId": "SIM.Tracks.T104.Occupancy",
+      "group": "Tracks",
+      "dataType": "String",
+      "initialValue": "Clear",
+      "access": "ro",
+      "enumValues": ["Clear", "Occupied", "Unavailable"],
+      "description": "Track T104 occupancy detection state"
+    },
+    {
+      "id": "Signals.S101.Aspect",
+      "daItemId": "SIM.Signals.S101.Aspect",
+      "group": "Signals",
+      "dataType": "String",
+      "initialValue": "Red",
+      "access": "ro",
+      "enumValues": ["Red", "Yellow", "DoubleYellow", "Green", "Unavailable"],
+      "description": "Signal S101 aspect indication"
+    },
+    {
+      "id": "Signals.S101.Available",
+      "daItemId": "SIM.Signals.S101.Available",
+      "group": "Signals",
+      "dataType": "Boolean",
+      "initialValue": true,
+      "access": "ro",
+      "description": "Signal S101 feedback availability"
+    },
+    {
+      "id": "Signals.S102.Aspect",
+      "daItemId": "SIM.Signals.S102.Aspect",
+      "group": "Signals",
+      "dataType": "String",
+      "initialValue": "Red",
+      "access": "ro",
+      "enumValues": ["Red", "Yellow", "DoubleYellow", "Green", "Unavailable"],
+      "description": "Signal S102 aspect indication"
+    },
+    {
+      "id": "Signals.S102.Available",
+      "daItemId": "SIM.Signals.S102.Available",
+      "group": "Signals",
+      "dataType": "Boolean",
+      "initialValue": true,
+      "access": "ro",
+      "description": "Signal S102 feedback availability"
+    },
+    {
+      "id": "Routes.R101.State",
+      "daItemId": "SIM.Routes.R101.State",
+      "group": "Routes",
+      "dataType": "String",
+      "initialValue": "Idle",
+      "access": "ro",
+      "enumValues": ["Idle", "Requested", "Set", "Cancelled", "Released", "Rejected"],
+      "description": "Route R101 state feedback"
+    },
+    {
+      "id": "Routes.R101.RejectionReason",
+      "daItemId": "SIM.Routes.R101.RejectionReason",
+      "group": "Routes",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Route R101 rejection reason text"
+    },
+    {
+      "id": "Routes.R102.State",
+      "daItemId": "SIM.Routes.R102.State",
+      "group": "Routes",
+      "dataType": "String",
+      "initialValue": "Idle",
+      "access": "ro",
+      "enumValues": ["Idle", "Requested", "Set", "Cancelled", "Released", "Rejected"],
+      "description": "Route R102 state feedback"
+    },
+    {
+      "id": "Routes.R102.RejectionReason",
+      "daItemId": "SIM.Routes.R102.RejectionReason",
+      "group": "Routes",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Route R102 rejection reason text"
+    },
+    {
+      "id": "LevelCrossings.LC10.Status",
+      "daItemId": "SIM.LevelCrossings.LC10.Status",
+      "group": "LevelCrossings",
+      "dataType": "String",
+      "initialValue": "Normal",
+      "access": "ro",
+      "enumValues": ["Normal", "Active", "Fault"],
+      "description": "Level crossing LC10 status"
+    },
+    {
+      "id": "LevelCrossings.LC10.Alarm",
+      "daItemId": "SIM.LevelCrossings.LC10.Alarm",
+      "group": "LevelCrossings",
+      "dataType": "Boolean",
+      "initialValue": false,
+      "access": "ro",
+      "description": "Level crossing LC10 active alarm"
+    },
+    {
+      "id": "Interlocking.IXL_AREA1.CommAvailable",
+      "daItemId": "SIM.Interlocking.IXL_AREA1.CommAvailable",
+      "group": "Interlocking",
+      "dataType": "Boolean",
+      "initialValue": true,
+      "access": "ro",
+      "description": "Interlocking area 1 communications availability"
+    },
+    {
+      "id": "Interlocking.IXL_AREA1.DataQuality",
+      "daItemId": "SIM.Interlocking.IXL_AREA1.DataQuality",
+      "group": "Interlocking",
+      "dataType": "String",
+      "initialValue": "Valid",
+      "access": "ro",
+      "enumValues": ["Valid", "Unavailable"],
+      "description": "Interlocking area 1 data quality indication"
+    },
+    {
+      "id": "ARS.ARS1.Mode",
+      "daItemId": "SIM.ARS.ARS1.Mode",
+      "group": "ARS",
+      "dataType": "String",
+      "initialValue": "Off",
+      "access": "ro",
+      "enumValues": ["Off", "Auto", "Manual"],
+      "description": "Automatic Route Setting mode"
+    },
+    {
+      "id": "ARS.ARS1.RouteStatus",
+      "daItemId": "SIM.ARS.ARS1.RouteStatus",
+      "group": "ARS",
+      "dataType": "String",
+      "initialValue": "Idle",
+      "access": "ro",
+      "enumValues": ["Idle", "Scheduled", "RouteSet", "Completed"],
+      "description": "ARS route status feedback"
+    },
+    {
+      "id": "ARS.ARS1.TrainGraphPassage",
+      "daItemId": "SIM.ARS.ARS1.TrainGraphPassage",
+      "group": "ARS",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Latest Train Graph passage event recorded by ARS"
+    },
+    {
+      "id": "Alarms.ALM_P101.Active",
+      "daItemId": "SIM.Alarms.ALM_P101.Active",
+      "group": "Alarms",
+      "dataType": "Boolean",
+      "initialValue": false,
+      "access": "ro",
+      "description": "Alarm active state"
+    },
+    {
+      "id": "Alarms.ALM_P101.Acknowledged",
+      "daItemId": "SIM.Alarms.ALM_P101.Acknowledged",
+      "group": "Alarms",
+      "dataType": "Boolean",
+      "initialValue": false,
+      "access": "rw",
+      "description": "Alarm acknowledgement state (writable by HMI)"
+    },
+    {
+      "id": "Alarms.ALM_P101.Severity",
+      "daItemId": "SIM.Alarms.ALM_P101.Severity",
+      "group": "Alarms",
+      "dataType": "String",
+      "initialValue": "Info",
+      "access": "ro",
+      "enumValues": ["Info", "Warning", "Critical"],
+      "description": "Alarm severity level"
+    },
+    {
+      "id": "Alarms.ALM_P101.EquipmentId",
+      "daItemId": "SIM.Alarms.ALM_P101.EquipmentId",
+      "group": "Alarms",
+      "dataType": "String",
+      "initialValue": "P101",
+      "access": "ro",
+      "description": "Affected equipment identifier"
+    },
+    {
+      "id": "Alarms.ALM_P101.Message",
+      "daItemId": "SIM.Alarms.ALM_P101.Message",
+      "group": "Alarms",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Alarm message text"
+    },
+    {
+      "id": "Alarms.ALM_P101.Timestamp",
+      "daItemId": "SIM.Alarms.ALM_P101.Timestamp",
+      "group": "Alarms",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Alarm event timestamp (ISO-8601)"
+    },
+    {
+      "id": "Trains.TR9001.TrainId",
+      "daItemId": "SIM.Trains.TR9001.TrainId",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Fictional train describer ID"
+    },
+    {
+      "id": "Trains.TR9001.ServiceId",
+      "daItemId": "SIM.Trains.TR9001.ServiceId",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Linked scheduled service ID"
+    },
+    {
+      "id": "Trains.TR9001.Position",
+      "daItemId": "SIM.Trains.TR9001.Position",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Current track berth / station position"
+    },
+    {
+      "id": "Trains.TR9001.Direction",
+      "daItemId": "SIM.Trains.TR9001.Direction",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "Stationary",
+      "access": "ro",
+      "enumValues": ["Inbound", "Outbound", "Stationary"],
+      "description": "Direction of travel"
+    },
+    {
+      "id": "Trains.TR9001.LastUpdateTime",
+      "daItemId": "SIM.Trains.TR9001.LastUpdateTime",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Last position report timestamp"
+    },
+    {
+      "id": "Trains.TR9001.ScheduledTime",
+      "daItemId": "SIM.Trains.TR9001.ScheduledTime",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Scheduled passage time"
+    },
+    {
+      "id": "Trains.TR9001.ActualTime",
+      "daItemId": "SIM.Trains.TR9001.ActualTime",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Actual passage time"
+    },
+    {
+      "id": "Trains.TR9001.Platform",
+      "daItemId": "SIM.Trains.TR9001.Platform",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Assigned station platform"
+    },
+    {
+      "id": "Trains.TR9001.Hold",
+      "daItemId": "SIM.Trains.TR9001.Hold",
+      "group": "Trains",
+      "dataType": "Boolean",
+      "initialValue": false,
+      "access": "ro",
+      "description": "Train hold indication"
+    },
+    {
+      "id": "Trains.TR9001.DelaySeconds",
+      "daItemId": "SIM.Trains.TR9001.DelaySeconds",
+      "group": "Trains",
+      "dataType": "Int32",
+      "initialValue": 0,
+      "access": "ro",
+      "unit": "s",
+      "description": "Train delay relative to schedule in seconds"
+    },
+    {
+      "id": "Trains.TR9001.TripStatus",
+      "daItemId": "SIM.Trains.TR9001.TripStatus",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "Scheduled",
+      "access": "ro",
+      "enumValues": ["Scheduled", "Active", "Dwell", "Turnback", "PartiallySuppressed", "Completed"],
+      "description": "Current trip lifecycle status"
+    },
+    {
+      "id": "Trains.TR9001.SuppressedSegment",
+      "daItemId": "SIM.Trains.TR9001.SuppressedSegment",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Withdrawn trip segment if partially suppressed"
+    },
+    {
+      "id": "Trains.TR9001.Composition",
+      "daItemId": "SIM.Trains.TR9001.Composition",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "EMU-4Car",
+      "access": "ro",
+      "description": "Train consist / composition record"
+    },
+    {
+      "id": "Trains.TR9001.ReportingStatus",
+      "daItemId": "SIM.Trains.TR9001.ReportingStatus",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "Normal",
+      "access": "ro",
+      "enumValues": ["Normal", "Stale", "Lost"],
+      "description": "Position report freshness / degraded-data status"
+    },
+    {
+      "id": "Trains.TR9001.EntryType",
+      "daItemId": "SIM.Trains.TR9001.EntryType",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "Scheduled",
+      "access": "ro",
+      "enumValues": ["Scheduled", "Unscheduled"],
+      "description": "Scheduled vs unscheduled train entry"
+    },
+    {
+      "id": "Trains.TR9002.TrainId",
+      "daItemId": "SIM.Trains.TR9002.TrainId",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Secondary fictional train describer ID (unscheduled insertion test)"
+    },
+    {
+      "id": "Trains.TR9002.ServiceId",
+      "daItemId": "SIM.Trains.TR9002.ServiceId",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Secondary fictional service ID"
+    },
+    {
+      "id": "Trains.TR9002.Position",
+      "daItemId": "SIM.Trains.TR9002.Position",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Secondary train berth / position"
+    },
+    {
+      "id": "Trains.TR9002.Direction",
+      "daItemId": "SIM.Trains.TR9002.Direction",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "Stationary",
+      "access": "ro",
+      "enumValues": ["Inbound", "Outbound", "Stationary"],
+      "description": "Secondary train direction"
+    },
+    {
+      "id": "Trains.TR9002.LastUpdateTime",
+      "daItemId": "SIM.Trains.TR9002.LastUpdateTime",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "",
+      "access": "ro",
+      "description": "Secondary train last update time"
+    },
+    {
+      "id": "Trains.TR9002.EntryType",
+      "daItemId": "SIM.Trains.TR9002.EntryType",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "Unscheduled",
+      "access": "ro",
+      "enumValues": ["Scheduled", "Unscheduled"],
+      "description": "Secondary train entry type"
+    },
+    {
+      "id": "Trains.TR9002.ReportingStatus",
+      "daItemId": "SIM.Trains.TR9002.ReportingStatus",
+      "group": "Trains",
+      "dataType": "String",
+      "initialValue": "Normal",
+      "access": "ro",
+      "enumValues": ["Normal", "Stale", "Lost"],
+      "description": "Secondary train reporting status"
+    }
+  ]
+}

@@ -1,0 +1,406 @@
+"""Safe async scenario execution engine (SIM-01, SIM-02, SIM-03, SIM-04, SIM-05)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+from pathlib import Path
+from typing import Any
+
+from .models import LogEntry, utc_now_iso, values_equal
+from .scenario_validator import (
+    ScenarioValidator,
+    ValidationResult,
+    extract_scenario_steps,
+    format_safe_template,
+)
+from .tag_store import TagStore
+
+LOGGER = logging.getLogger("opcua_sim.engine")
+
+
+class ScenarioFailedError(RuntimeError):
+    """Raised when an assertion, wait timeout, or route check fails during execution."""
+
+
+class ScenarioEngine:
+    """Executes validated JSON scenarios safely against a TagStore with zero eval/exec."""
+
+    def __init__(
+        self,
+        tag_store: TagStore,
+        mapping: dict[str, Any],
+        scenario_doc: dict[str, Any],
+        log_dir: Path | None = None,
+        time_scale: float = 1.0,
+    ) -> None:
+        self.tag_store = tag_store
+        self.mapping = mapping
+        self.scenario_doc = scenario_doc
+        self.log_dir = log_dir
+        self.time_scale = max(0.01, float(time_scale))
+
+        self.status: str = "idle"  # idle | running | passed | failed | stopped
+        self.active_scenario: str | None = None
+        self.last_error: str | None = None
+        self.logs: list[LogEntry] = []
+        self._stop_event = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+        self._log_file: Path | None = None
+
+    def reload(self, mapping: dict[str, Any] | None = None, scenario_doc: dict[str, Any] | None = None) -> None:
+        if mapping is not None:
+            self.mapping = mapping
+        if scenario_doc is not None:
+            self.scenario_doc = scenario_doc
+
+    def validate(self, scenario_name: str, args: dict[str, Any] | None = None) -> ValidationResult:
+        validator = ScenarioValidator(self.tag_store, self.mapping, self.scenario_doc)
+        return validator.validate_scenario(scenario_name, args)
+
+    def _record(
+        self,
+        scenario: str,
+        sequence: str,
+        step: int | None,
+        op: str,
+        message: str,
+        *,
+        tag: str | None = None,
+        value: Any = None,
+        previous_value: Any = None,
+        status: str = "ok",
+    ) -> None:
+        entry = LogEntry(
+            timestamp=utc_now_iso(),
+            scenario=scenario,
+            sequence=sequence,
+            step=step,
+            op=op,
+            tag=tag,
+            value=value,
+            previous_value=previous_value,
+            status=status,
+            message=message,
+        )
+        self.logs.append(entry)
+        if self._log_file is not None:
+            with self._log_file.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry.to_dict()) + "\n")
+        LOGGER.info("[%s] %s (%s step=%s) %s", status.upper(), scenario, sequence, step, message)
+
+    def _open_log_file(self, scenario_name: str) -> None:
+        if self.log_dir is None:
+            self._log_file = None
+            return
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        stamp = utc_now_iso().replace(":", "").replace("-", "").replace(".", "_")
+        safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in scenario_name)
+        self._log_file = self.log_dir / f"{stamp}_{safe_name}.jsonl"
+
+    async def _sleep_ms(self, duration_ms: int) -> None:
+        if duration_ms <= 0:
+            if self._stop_event.is_set():
+                raise asyncio.CancelledError("Scenario stopped")
+            return
+        delay_sec = (duration_ms / 1000.0) * self.time_scale
+        try:
+            await asyncio.wait_for(self._stop_event.wait(), timeout=delay_sec)
+            raise asyncio.CancelledError("Scenario stopped")
+        except asyncio.TimeoutError:
+            return
+
+    def state_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "activeScenario": self.active_scenario,
+            "lastError": self.last_error,
+            "logCount": len(self.logs),
+            "logFile": str(self._log_file) if self._log_file else None,
+            "timeScale": self.time_scale,
+        }
+
+    def clear_logs(self) -> None:
+        self.logs.clear()
+
+    def reset(self) -> None:
+        """Reset all simulated tags to configured initial values (SIM-01)."""
+        if self._task is not None and not self._task.done():
+            self._stop_event.set()
+        self.tag_store.reset_all()
+        self.status = "idle"
+        self.last_error = None
+        self._record(
+            self.active_scenario or "(system)",
+            "system",
+            None,
+            "reset",
+            "All tags reset to configured initial values",
+            status="reset",
+        )
+
+    def stop(self) -> None:
+        if self._task is not None and not self._task.done():
+            self._stop_event.set()
+            self.status = "stopped"
+
+    async def start(
+        self,
+        scenario_name: str,
+        args: dict[str, Any] | None = None,
+        *,
+        reset_first: bool = True,
+        time_scale: float | None = None,
+    ) -> ValidationResult:
+        """Validate and launch a scenario asynchronously. Returns validation result immediately."""
+        if self._task is not None and not self._task.done():
+            raise RuntimeError(f"Scenario {self.active_scenario!r} is already running")
+
+        validation = self.validate(scenario_name, args)
+        if not validation.valid:
+            self.status = "failed"
+            self.last_error = validation.issues[0].message if validation.issues else "Validation failed"
+            self._record(
+                scenario_name,
+                "validator",
+                validation.issues[0].step_index if validation.issues else None,
+                "validate",
+                f"Pre-run validation failed with {len(validation.issues)} issue(s): {self.last_error}",
+                status="error",
+            )
+            return validation
+
+        if time_scale is not None:
+            self.time_scale = max(0.01, float(time_scale))
+
+        self._stop_event = asyncio.Event()
+        self.active_scenario = scenario_name
+        self.last_error = None
+        self.status = "running"
+        self._open_log_file(scenario_name)
+
+        if reset_first:
+            self.tag_store.reset_all()
+            self._record(scenario_name, "system", None, "reset", "Reset tags to configured initial values", status="reset")
+
+        self._task = asyncio.create_task(self._execute_scenario(scenario_name, args or {}))
+        return validation
+
+    async def run_to_completion(
+        self,
+        scenario_name: str,
+        args: dict[str, Any] | None = None,
+        *,
+        reset_first: bool = True,
+        time_scale: float | None = None,
+    ) -> tuple[ValidationResult, str]:
+        validation = await self.start(scenario_name, args, reset_first=reset_first, time_scale=time_scale)
+        if not validation.valid:
+            return validation, "failed"
+        assert self._task is not None
+        await self._task
+        return validation, self.status
+
+    async def _execute_scenario(self, scenario_name: str, args: dict[str, Any]) -> None:
+        try:
+            self._record(scenario_name, f"scenario:{scenario_name}", None, "start", f"Scenario '{scenario_name}' started", status="info")
+            entry = self.scenario_doc["scenarios"][scenario_name]
+            steps, _ = extract_scenario_steps(entry)
+            await self._run_steps(scenario_name, f"scenario:{scenario_name}", steps, dict(args))
+            self.status = "passed"
+            self._record(scenario_name, f"scenario:{scenario_name}", None, "complete", f"Scenario '{scenario_name}' passed", status="ok")
+        except asyncio.CancelledError:
+            self.status = "stopped"
+            self._record(scenario_name, f"scenario:{scenario_name}", None, "stop", f"Scenario '{scenario_name}' stopped", status="stopped")
+        except ScenarioFailedError as exc:
+            self.status = "failed"
+            self.last_error = str(exc)
+            self._record(scenario_name, f"scenario:{scenario_name}", None, "fail", str(exc), status="error")
+        except Exception as exc:
+            self.status = "failed"
+            self.last_error = str(exc)
+            LOGGER.exception("Unexpected error executing scenario %s", scenario_name)
+            self._record(scenario_name, f"scenario:{scenario_name}", None, "error", f"Unexpected error: {exc}", status="error")
+
+    async def _run_steps(
+        self,
+        scenario_name: str,
+        source: str,
+        steps: list[dict[str, Any]],
+        env: dict[str, Any],
+    ) -> None:
+        for idx, step in enumerate(steps, start=1):
+            if self._stop_event.is_set():
+                raise asyncio.CancelledError("Scenario stopped")
+
+            op = step["op"]
+
+            if op == "getTag":
+                tag_id = self._resolve_str(step, "tag", "tagParam", env)
+                val = self.tag_store.get_value(tag_id)
+                store_as = step.get("storeAs")
+                if store_as:
+                    env[str(store_as)] = val
+                self._record(scenario_name, source, idx, op, f"GetTag {tag_id} = {val!r}", tag=tag_id, value=val)
+
+            elif op == "setTag":
+                tag_id = self._resolve_str(step, "tag", "tagParam", env)
+                val = self._resolve_val(step, "value", "valueParam", env)
+                prev, new_val = self.tag_store.set_value(tag_id, val, source="sim")
+                self._record(scenario_name, source, idx, op, f"SetTag {tag_id} = {new_val!r}", tag=tag_id, value=new_val, previous_value=prev)
+
+            elif op == "setTags":
+                values = {str(k): v for k, v in step["values"].items()}
+                results = self.tag_store.set_many(values, source="sim")
+                for tag_id, prev, new_val in results:
+                    self._record(scenario_name, source, idx, op, f"SetTags {tag_id} = {new_val!r}", tag=tag_id, value=new_val, previous_value=prev)
+
+            elif op == "setPlug":
+                eq_id = self._resolve_str(step, "equipment", "equipmentParam", env)
+                plug_name = self._resolve_str(step, "plug", "plugParam", env)
+                val = self._resolve_val(step, "value", "valueParam", env)
+                tag_id = str(self.mapping["equipment"][eq_id]["plugs"][plug_name])
+                prev, new_val = self.tag_store.set_value(tag_id, val, source="sim")
+                self._record(
+                    scenario_name, source, idx, op,
+                    f"SetPlug {eq_id}.{plug_name} ({tag_id}) = {new_val!r}",
+                    tag=tag_id, value=new_val, previous_value=prev,
+                )
+
+            elif op == "wait":
+                ms = self._resolve_int(step, "durationMs", "durationMsParam", env)
+                self._record(scenario_name, source, idx, op, f"Wait {ms} ms", value=ms, status="info")
+                await self._sleep_ms(ms)
+
+            elif op == "waitUntil":
+                tag_id = self._resolve_str(step, "tag", "tagParam", env)
+                expected = self._resolve_val(step, "expected", "expectedParam", env)
+                timeout_ms = self._resolve_int(step, "timeoutMs", "timeoutMsParam", env)
+                poll_ms = int(step.get("pollMs", 100))
+                tdef = self.tag_store.get_def(tag_id)
+                deadline = asyncio.get_running_loop().time() + (timeout_ms / 1000.0) * self.time_scale
+                while True:
+                    actual = self.tag_store.get_value(tag_id)
+                    if values_equal(actual, expected, tdef.data_type):
+                        self._record(
+                            scenario_name, source, idx, op,
+                            f"WaitUntil matched {tag_id} == {expected!r}",
+                            tag=tag_id, value=actual,
+                        )
+                        break
+                    if asyncio.get_running_loop().time() >= deadline:
+                        raise ScenarioFailedError(
+                            f"WaitUntil timeout after {timeout_ms} ms on {tag_id}: expected {expected!r}, actual {actual!r}"
+                        )
+                    await self._sleep_ms(poll_ms)
+
+            elif op == "rampTag":
+                tag_id = self._resolve_str(step, "tag", "tagParam", env)
+                target = float(self._resolve_val(step, "target", "targetParam", env))
+                duration_ms = self._resolve_int(step, "durationMs", "durationMsParam", env)
+                interval_ms = self._resolve_int(step, "intervalMs", "intervalMsParam", env)
+                tdef = self.tag_store.get_def(tag_id)
+                start_val = float(self.tag_store.get_value(tag_id))
+
+                if duration_ms <= 0:
+                    coerced = int(round(target)) if tdef.data_type in ("Int32", "Int64") else round(target, 4)
+                    prev, new_val = self.tag_store.set_value(tag_id, coerced, source="sim")
+                    self._record(scenario_name, source, idx, op, f"RampTag {tag_id} = {new_val!r}", tag=tag_id, value=new_val, previous_value=prev)
+                    continue
+
+                steps_count = max(1, math.ceil(duration_ms / interval_ms))
+                step_delay_ms = duration_ms / steps_count
+                for s in range(1, steps_count + 1):
+                    await self._sleep_ms(int(round(step_delay_ms)))
+                    frac = s / steps_count
+                    val = start_val + (target - start_val) * frac
+                    coerced = int(round(val)) if tdef.data_type in ("Int32", "Int64") else round(val, 4)
+                    prev, new_val = self.tag_store.set_value(tag_id, coerced, source="sim")
+                    self._record(
+                        scenario_name, source, idx, op,
+                        f"RampTag {tag_id} ({s}/{steps_count}) = {new_val!r}",
+                        tag=tag_id, value=new_val, previous_value=prev,
+                    )
+
+            elif op == "repeat":
+                count = self._resolve_int(step, "count", "countParam", env)
+                nested = step["steps"]
+                for i in range(1, count + 1):
+                    self._record(scenario_name, source, idx, op, f"Repeat iteration {i}/{count}", value=i, status="info")
+                    await self._run_steps(scenario_name, f"{source}#repeat[{i}/{count}]", nested, dict(env))
+
+            elif op == "assertTag":
+                tag_id = self._resolve_str(step, "tag", "tagParam", env)
+                expected = self._resolve_val(step, "expected", "expectedParam", env)
+                tdef = self.tag_store.get_def(tag_id)
+                actual = self.tag_store.get_value(tag_id)
+                if not values_equal(actual, expected, tdef.data_type):
+                    msg = f"AssertTag failed on {tag_id}: expected {expected!r}, actual {actual!r}"
+                    self._record(scenario_name, source, idx, op, msg, tag=tag_id, value=actual, status="error")
+                    raise ScenarioFailedError(msg)
+                self._record(scenario_name, source, idx, op, f"AssertTag passed: {tag_id} == {expected!r}", tag=tag_id, value=actual)
+
+            elif op == "log":
+                msg = format_safe_template(str(step["message"]), env)
+                self._record(scenario_name, source, idx, op, msg, status="info")
+
+            elif op == "setRoute":
+                route_id = self._resolve_str(step, "routeId", "routeIdParam", env)
+                route = self.mapping.get("routes", {}).get(route_id)
+                if not isinstance(route, dict) or not route.get("trackSetValues") or not route.get("sourceSignalTag"):
+                    msg = f"Set Route failed: invalid mapping for {route_id}"
+                    self._record(scenario_name, source, idx, op, msg, status="error")
+                    raise ScenarioFailedError(msg)
+
+                track_map = {str(k): v for k, v in route["trackSetValues"].items()}
+                results = self.tag_store.set_many(track_map, source="sim")
+                for t_id, prev, new_val in results:
+                    self._record(scenario_name, source, idx, "setTags", f"SetRoute[{route_id}] {t_id} = {new_val!r}", tag=t_id, value=new_val, previous_value=prev)
+
+                for t_id, expected in track_map.items():
+                    tdef = self.tag_store.get_def(t_id)
+                    actual = self.tag_store.get_value(t_id)
+                    if not values_equal(actual, expected, tdef.data_type):
+                        msg = f"SetRoute[{route_id}] AssertTag failed on {t_id}: expected {expected!r}, actual {actual!r}"
+                        self._record(scenario_name, source, idx, "assertTag", msg, tag=t_id, value=actual, status="error")
+                        raise ScenarioFailedError(msg)
+                    self._record(scenario_name, source, idx, "assertTag", f"SetRoute[{route_id}] verified {t_id} == {expected!r}", tag=t_id, value=actual)
+
+                sig_tag = str(route["sourceSignalTag"])
+                sig_aspect = route.get("sourceSignalAspect", "Green")
+                prev, new_val = self.tag_store.set_value(sig_tag, sig_aspect, source="sim")
+                self._record(scenario_name, source, idx, "setTag", f"SetRoute[{route_id}] {sig_tag} = {new_val!r}", tag=sig_tag, value=new_val, previous_value=prev)
+
+                route_state_tag = route.get("routeStateTag")
+                if route_state_tag:
+                    prev_rs, new_rs = self.tag_store.set_value(str(route_state_tag), "Set", source="sim")
+                    self._record(scenario_name, source, idx, "setTag", f"SetRoute[{route_id}] {route_state_tag} = {new_rs!r}", tag=str(route_state_tag), value=new_rs, previous_value=prev_rs)
+
+                self._record(scenario_name, source, idx, "log", f"Set Route completed: {route_id}", status="info")
+
+            elif op == "call":
+                seq_name = str(step["sequence"])
+                seq_def = self.scenario_doc["sequences"][seq_name]
+                child_env = dict(step.get("args", {}))
+                self._record(scenario_name, source, idx, op, f"Call sequence {seq_name}({child_env})", status="info")
+                await self._run_steps(scenario_name, f"sequence:{seq_name}", seq_def["steps"], child_env)
+
+    @staticmethod
+    def _resolve_str(step: dict[str, Any], key: str, param_key: str, env: dict[str, Any]) -> str:
+        if param_key in step and step[param_key] not in (None, ""):
+            return str(env[step[param_key]])
+        return str(step[key])
+
+    @staticmethod
+    def _resolve_int(step: dict[str, Any], key: str, param_key: str, env: dict[str, Any]) -> int:
+        if param_key in step and step[param_key] not in (None, ""):
+            return int(env[step[param_key]])
+        return int(step[key])
+
+    @staticmethod
+    def _resolve_val(step: dict[str, Any], key: str, param_key: str, env: dict[str, Any]) -> Any:
+        if param_key in step and step[param_key] not in (None, ""):
+            return env[step[param_key]]
+        return step[key]
