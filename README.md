@@ -74,7 +74,12 @@ python server.py
 
 - **OPC UA Endpoint:** `opc.tcp://0.0.0.0:4840/freeopcua/server/` (namespace `urn:opcua:hmi-simulator`, security `None`, anonymous)
 - **No-Code Step Editor:** `http://127.0.0.1:8080`
-- **OPC DA Mapping Manifest:** `http://127.0.0.1:8080/api/da-map` (also written to `logs/opc_da_proxy_map.json`)
+- **Live Tags Window (separate pop-out):** `http://127.0.0.1:8080/live-tags` (auto-focuses on affected plugs/tags published by the active scenario, highlights value changes, and exports focused or all tags)
+- **OPC UA Mapping / Export APIs:**
+  - `GET /api/scenarios/affected` — published affected plugs & tags for the focused scenario
+  - `GET /api/tags/export?format=xml&scope=focused` — standard OPC UA NodeSet2 XML for OPC UA client applications (`format=xml|json`, `scope=focused|all`)
+  - `GET /api/da-map` — OPC UA-to-DA item mapping manifest (also written to `logs/opc_da_proxy_map.json`)
+- **Scenario Controls:** **Start** and **Stop** are always enabled (clicking **Start** while running/paused cleanly restarts from initial values), plus **Pause / Resume** (freezes active delays and `waitUntil` timeouts accurately).
 
 CLI options: `--config`, `--endpoint`, `--web-host`, `--web-port`, `--no-web`, `--time-scale`, `--log-level`.
 
@@ -84,11 +89,16 @@ CLI options: `--config`, `--endpoint`, `--web-host`, `--web-port`, `--no-web`, `
 # List all scenarios and reusable sequences
 python scenario_runner.py --list
 
-# Validate & print flattened execution preview (without modifying any tags)
-python scenario_runner.py --validate ReplayTwoPoints
+# Validate, publish affected plugs/tags, and export focused tags as OPC UA NodeSet2 XML
+python scenario_runner.py --validate ReplayTwoPoints --export-opcua logs/replay_two_points.xml
 
-# Run against a live running simulator
+# Run against a live running simulator (publishes focus to Live Tags window)
 python scenario_runner.py --api http://127.0.0.1:8080 --run ReplayTwoPoints
+
+# Control a running scenario on the live simulator
+python scenario_runner.py --api http://127.0.0.1:8080 --pause
+python scenario_runner.py --api http://127.0.0.1:8080 --resume
+python scenario_runner.py --api http://127.0.0.1:8080 --stop
 
 # Run AT-02 motor replay at 10x speed against the live simulator
 python scenario_runner.py --api http://127.0.0.1:8080 --run AT02_MotorReplay --time-scale 0.1

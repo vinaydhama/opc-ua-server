@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Tags — OPC Simulator</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --panel: #171e26;
+      --panel-2: #1f2934;
+      --border: #2c3846;
+      --text: #e6edf3;
+      --muted: #8b9bb0;
+      --accent: #38bdf8;
+      --accent-dark: #0284c7;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .brand h1 { margin: 0; font-size: 15px; font-weight: 600; }
+    .endpoint { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+    .badge {
+      display: inline-block; padding: 3px 8px; border-radius: 999px;
+      font-size: 11px; font-weight: 600; text-transform: uppercase;
+      background: var(--panel-2); border: 1px solid var(--border);
+    }
+    .badge.idle { color: var(--muted); }
+    .badge.running { color: var(--accent); border-color: var(--accent); }
+    .badge.paused { color: var(--warn); border-color: var(--warn); }
+    .badge.passed { color: var(--ok); border-color: var(--ok); }
+    .badge.failed { color: var(--err); border-color: var(--err); }
+    .badge.stopped { color: var(--warn); border-color: var(--warn); }
+    main { padding: 14px 16px; }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .spacer { flex: 1; }
+    button.btn, a.btn {
+      display: inline-flex; align-items: center; gap: 5px;
+      background: var(--panel-2); border: 1px solid var(--border);
+      color: var(--text); padding: 6px 10px; border-radius: 6px;
+      cursor: pointer; font-size: 12px; font-weight: 500; text-decoration: none;
+    }
+    button.btn:hover, a.btn:hover { border-color: var(--muted); }
+    button.btn.primary { background: var(--accent-dark); border-color: var(--accent); color: #fff; }
+    button.btn.success { background: #166534; border-color: var(--ok); color: #fff; }
+    button.btn.warn { background: #78350f; border-color: var(--warn); color: #fff; }
+    button.btn.danger { background: #7f1d1d; border-color: var(--err); color: #fff; }
+    button.btn.active { border-color: var(--accent); color: var(--accent); background: rgba(56,189,248,0.14); }
+    input, select {
+      background: var(--bg); border: 1px solid var(--border);
+      color: var(--text); border-radius: 5px; padding: 5px 8px; font-size: 12px;
+    }
+    input.mono, select.mono { font-family: var(--mono); }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .chip {
+      font-family: var(--mono); font-size: 11px;
+      background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.45);
+      color: var(--accent); padding: 2px 7px; border-radius: 999px;
+    }
+    .table-wrap { max-height: calc(100vh - 250px); overflow: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td {
+      text-align: left; padding: 7px 8px;
+      border-bottom: 1px solid var(--border); vertical-align: middle;
+    }
+    th {
+      color: var(--muted); font-size: 11px; text-transform: uppercase;
+      position: sticky; top: 0; background: var(--panel); z-index: 2;
+    }
+    td.mono { font-family: var(--mono); font-size: 11px; }
+    tr.changed { background: rgba(56,189,248,0.16); transition: background 0.9s ease; }
+    tr.focused-row td:first-child { border-left: 3px solid var(--accent); }
+    .pill-ro { color: var(--muted); border: 1px solid var(--border); padding: 1px 5px; border-radius: 4px; font-size: 10px; }
+    .pill-rw { color: var(--accent); border: 1px solid var(--accent); padding: 1px 5px; border-radius: 4px; font-size: 10px; }
+    .toast {
+      position: fixed; bottom: 14px; right: 14px;
+      background: var(--panel-2); border: 1px solid var(--accent);
+      color: var(--text); padding: 8px 12px; border-radius: 6px;
+      font-size: 12px; display: none; z-index: 100;
+    }
+    .muted { color: var(--muted); font-size: 11px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Live Tags Monitor</h1>
+      <span id="statusBadge" class="badge idle">idle</span>
+      <span id="focusedLabel" class="muted">Focus: all tags</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <span id="endpointText" class="endpoint">Connecting...</span>
+      <button class="btn warn" id="pauseResumeBtn" onclick="togglePause()">⏸ Pause</button>
+      <button class="btn danger" id="stopBtn" onclick="stopScenario()">■ Stop</button>
+      <button class="btn" onclick="resetSimulator()">↺ Reset</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="card">
+      <div class="toolbar">
+        <button class="btn active" id="scopeFocusedBtn" onclick="setScope('focused')">Focused Only (<span id="focusedCount">0</span>)</button>
+        <button class="btn" id="scopeAllBtn" onclick="setScope('all')">All Tags (<span id="allCount">0</span>)</button>
+        <button class="btn" onclick="clearFocus()" title="Clear scenario focus filter">Clear Focus</button>
+        <input id="tagFilter" placeholder="Filter by tag ID, plug, group, DA item..." style="width:240px;" oninput="renderTable()" />
+        <span class="spacer"></span>
+        <button class="btn primary" onclick="exportTags('xml')" title="Download standard OPC UA NodeSet2 XML file">⬇ Export OPC UA XML</button>
+        <button class="btn" onclick="exportTags('json')" title="Download OPC UA client tag list JSON file">⬇ Export Client JSON</button>
+      </div>
+      <div id="affectedPlugsBar" class="chips"></div>
+    </div>
+
+    <div class="card" style="padding:0;">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Tag ID / OPC UA NodeId</th>
+              <th>Affected Plug(s)</th>
+              <th>Type</th>
+              <th>Access</th>
+              <th>Current Value</th>
+              <th>Initial</th>
+              <th>Updated</th>
+              <th>Quick Set (Sim)</th>
+            </tr>
+          </thead>
+          <tbody id="tagsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let tags = [];
+    let tagById = {};
+    let prevValues = {};
+    let changedUntil = {};
+    let affectedTags = [];
+    let affectedPlugs = [];
+    let focusedScenario = null;
+    let engineStatus = "idle";
+    let scope = "focused"; // "focused" | "all"
+    let nsIndex = 2;
+
+    function esc(v) {
+      return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => el.style.display = "none", 2400);
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      return data;
+    }
+
+    function setScope(nextScope) {
+      scope = nextScope;
+      document.getElementById("scopeFocusedBtn").classList.toggle("active", scope === "focused");
+      document.getElementById("scopeAllBtn").classList.toggle("active", scope === "all");
+      renderTable();
+    }
+
+    function plugsMapByTag() {
+      const map = {};
+      for (const p of affectedPlugs) {
+        if (!p.tagId) continue;
+        map[p.tagId] = map[p.tagId] || [];
+        map[p.tagId].push(`${p.equipment}.${p.plug}`);
+      }
+      return map;
+    }
+
+    function renderValueInput(currentVal, tagDef) {
+      const tid = esc(tagDef.id);
+      if (tagDef.dataType === "Boolean") {
+        return `<select onchange="quickWrite('${tid}', this.value === 'true')">
+          <option value="true" ${currentVal === true ? "selected" : ""}>true</option>
+          <option value="false" ${currentVal === false ? "selected" : ""}>false</option>
+        </select>`;
+      }
+      if (tagDef.enumValues && tagDef.enumValues.length) {
+        return `<select class="mono" onchange="quickWrite('${tid}', this.value)">
+          ${tagDef.enumValues.map(ev => `<option value="${esc(ev)}" ${currentVal === ev ? "selected" : ""}>${esc(ev)}</option>`).join("")}
+        </select>`;
+      }
+      return `<input class="mono" style="width:120px;" value="${esc(currentVal)}" onchange="quickWrite('${tid}', this.value)" />`;
+    }
+
+    function parseTyped(raw, tdef) {
+      if (tdef.dataType === "Boolean") return raw === true || raw === "true";
+      if (tdef.dataType === "Int32" || tdef.dataType === "Int64") {
+        const n = Number(raw);
+        return Number.isInteger(n) ? n : raw;
+      }
+      if (tdef.dataType === "Double") {
+        const n = Number(raw);
+        return Number.isNaN(n) ? raw : n;
+      }
+      return String(raw);
+    }
+
+    async function quickWrite(tagId, rawVal) {
+      try {
+        const val = parseTyped(rawVal, tagById[tagId]);
+        await api("/api/tags/write", { method: "POST", body: JSON.stringify({ tagId, value: val }) });
+        toast(`Set ${tagId} = ${JSON.stringify(val)}`);
+        poll();
+      } catch (e) {
+        toast("Write failed: " + e.message);
+      }
+    }
+
+    async function togglePause() {
+      try {
+        if (engineStatus === "paused") {
+          await api("/api/scenarios/resume", { method: "POST" });
+          toast("Scenario resumed");
+        } else {
+          const r = await api("/api/scenarios/pause", { method: "POST" });
+          toast(r.paused ? "Scenario paused" : "No running scenario to pause");
+        }
+        poll();
+      } catch (e) {
+        toast("Pause/Resume failed: " + e.message);
+      }
+    }
+
+    async function stopScenario() {
+      await api("/api/scenarios/stop", { method: "POST" });
+      toast("Stop requested");
+      poll();
+    }
+
+    async function resetSimulator() {
+      await api("/api/scenarios/reset", { method: "POST" });
+      toast("All tags reset to initial values");
+      poll();
+    }
+
+    async function clearFocus() {
+      await api("/api/scenarios/focus", { method: "POST", body: JSON.stringify({ clear: true }) });
+      affectedTags = [];
+      affectedPlugs = [];
+      focusedScenario = null;
+      toast("Focus cleared");
+      poll();
+    }
+
+    function exportTags(format) {
+      const effectiveScope = (scope === "focused" && affectedTags.length > 0) ? "focused" : "all";
+      const params = new URLSearchParams({ format, scope: effectiveScope });
+      if (focusedScenario && effectiveScope === "focused") params.set("scenario", focusedScenario);
+      const url = `/api/tags/export?${params.toString()}`;
+      const a = document.createElement("a");
+      a.href = url;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast(`Exporting ${effectiveScope} tags as OPC UA ${format.toUpperCase()}...`);
+    }
+
+    function renderHeaderAndChips() {
+      const badge = document.getElementById("statusBadge");
+      badge.textContent = engineStatus;
+      badge.className = "badge " + engineStatus;
+
+      const prBtn = document.getElementById("pauseResumeBtn");
+      if (engineStatus === "paused") {
+        prBtn.textContent = "▶ Resume";
+        prBtn.className = "btn success";
+      } else {
+        prBtn.textContent = "⏸ Pause";
+        prBtn.className = "btn warn";
+      }
+
+      document.getElementById("focusedCount").textContent = affectedTags.length;
+      document.getElementById("allCount").textContent = tags.length;
+      document.getElementById("focusedLabel").textContent = focusedScenario
+        ? `Focus: ${focusedScenario} (${affectedTags.length} tag${affectedTags.length === 1 ? "" : "s"}, ${affectedPlugs.length} plug${affectedPlugs.length === 1 ? "" : "s"})`
+        : "Focus: none (showing all tags)";
+
+      const bar = document.getElementById("affectedPlugsBar");
+      if (!affectedPlugs.length && !affectedTags.length) {
+        bar.innerHTML = `<span class="muted">Validate or start a scenario in the Step Editor (or via scenario_runner.py --api) to publish its affected plugs here.</span>`;
+        return;
+      }
+      const plugChips = affectedPlugs.map(p =>
+        `<span class="chip" title="Tag: ${esc(p.tagId)} | Ops: ${esc((p.ops || []).join(', '))}">${esc(p.equipment)}.${esc(p.plug)}</span>`
+      );
+      const directOnly = affectedTags.filter(tid => !affectedPlugs.some(p => p.tagId === tid));
+      const tagChips = directOnly.map(tid =>
+        `<span class="chip" style="border-color:var(--border);color:var(--text);">${esc(tid)}</span>`
+      );
+      bar.innerHTML = [...plugChips, ...tagChips].join("");
+    }
+
+    function renderTable() {
+      // Avoid clobbering an input the user is actively typing in
+      const active = document.activeElement;
+      if (active && active.closest("#tagsBody") && (active.tagName === "INPUT" || active.tagName === "SELECT")) {
+        return;
+      }
+
+      const f = (document.getElementById("tagFilter").value || "").toLowerCase();
+      const focusSet = new Set(affectedTags);
+      const plugMap = plugsMapByTag();
+      const now = Date.now();
+
+      let rows = tags;
+      if (scope === "focused" && focusSet.size > 0) {
+        const orderIndex = Object.fromEntries(affectedTags.map((id, i) => [id, i]));
+        rows = tags.filter(t => focusSet.has(t.id)).sort((a, b) => orderIndex[a.id] - orderIndex[b.id]);
+      }
+      if (f) {
+        rows = rows.filter(t =>
+          t.id.toLowerCase().includes(f) ||
+          t.group.toLowerCase().includes(f) ||
+          (t.daItemId || "").toLowerCase().includes(f) ||
+          (plugMap[t.id] || []).some(p => p.toLowerCase().includes(f))
+        );
+      }
+
+      document.getElementById("tagsBody").innerHTML = rows.map(t => {
+        const isFocused = focusSet.has(t.id);
+        const isChanged = (changedUntil[t.id] || 0) > now;
+        const plugsText = (plugMap[t.id] || []).join(", ");
+        return `
+          <tr class="${isFocused ? 'focused-row' : ''} ${isChanged ? 'changed' : ''}">
+            <td class="mono">
+              <div><strong>${esc(t.id)}</strong></div>
+              <div class="muted">ns=${nsIndex};s=${esc(t.id)}</div>
+            </td>
+            <td class="mono">${esc(plugsText)}</td>
+            <td class="mono">${esc(t.dataType)}</td>
+            <td><span class="${t.access === 'rw' ? 'pill-rw' : 'pill-ro'}">${esc(t.access)}</span></td>
+            <td class="mono"><strong>${esc(JSON.stringify(t.value))}</strong>${t.unit ? ' ' + esc(t.unit) : ''}</td>
+            <td class="mono muted">${esc(JSON.stringify(t.initialValue))}</td>
+            <td class="mono muted">${esc((t.timestamp || '').replace('T', ' ').replace('Z', ''))}</td>
+            <td>${renderValueInput(t.value, t)}</td>
+          </tr>
+        `;
+      }).join("") || `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px;">No tags match the current filter.</td></tr>`;
+    }
+
+    async function poll() {
+      try {
+        const [st, tg] = await Promise.all([api("/api/status"), api("/api/tags")]);
+        nsIndex = st.namespaceIndex;
+        engineStatus = st.engine.status;
+        document.getElementById("endpointText").textContent = `${st.opcuaEndpoint} (ns=${nsIndex})`;
+
+        const now = Date.now();
+        for (const t of tg.tags) {
+          const serialized = JSON.stringify(t.value);
+          if (t.id in prevValues && prevValues[t.id] !== serialized) {
+            changedUntil[t.id] = now + 1500;
+          }
+          prevValues[t.id] = serialized;
+        }
+
+        tags = tg.tags;
+        tagById = Object.fromEntries(tags.map(t => [t.id, t]));
+        focusedScenario = tg.focusedScenario || st.engine.focusedScenario || null;
+        affectedTags = tg.affectedTags || st.engine.affectedTags || [];
+        affectedPlugs = tg.affectedPlugs || st.engine.affectedPlugs || [];
+
+        renderHeaderAndChips();
+        renderTable();
+      } catch (_) {}
+    }
+
+    poll();
+    setInterval(poll, 500);
+  </script>
+</body>
+</html>

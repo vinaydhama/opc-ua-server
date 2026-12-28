@@ -10,6 +10,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from .da_adapter import export_da_proxy_map
+from .opcua_export import export_opcua_client_json_bytes, export_opcua_nodeset_xml
 from .scenario_engine import ScenarioEngine
 from .scenario_validator import save_scenario_file
 from .tag_store import TagStore, TagStoreError
@@ -130,8 +131,82 @@ class SimulatorWebServer:
             await self._send_raw(writer, 200, index_file.read_bytes(), "text/html; charset=utf-8")
             return
 
+        if method == "GET" and path in ("/live-tags", "/live_tags.html"):
+            live_file = self.web_dir / "live_tags.html"
+            if not live_file.exists():
+                await self._send_json(writer, 404, {"error": "live_tags.html not found"})
+                return
+            await self._send_raw(writer, 200, live_file.read_bytes(), "text/html; charset=utf-8")
+            return
+
         if method == "GET" and path == "/api/tags":
-            await self._send_json(writer, 200, {"tags": self.tag_store.snapshot()})
+            await self._send_json(writer, 200, {
+                "tags": self.tag_store.snapshot(),
+                "focusedScenario": self.engine.focused_scenario,
+                "affectedTags": list(self.engine.affected_tags),
+                "affectedPlugs": list(self.engine.affected_plugs),
+            })
+            return
+
+        if method == "GET" and path == "/api/tags/export":
+            fmt = (query.get("format") or ["xml"])[0].lower()
+            scope = (query.get("scope") or ["focused"])[0].lower()
+            req_scenario = (query.get("scenario") or [None])[0]
+
+            tag_ids: list[str] | None = None
+            scenario_label: str | None = self.engine.focused_scenario
+            affected_plugs: list[dict[str, Any]] = list(self.engine.affected_plugs)
+
+            if req_scenario:
+                val = self.engine.validate(str(req_scenario))
+                scenario_label = str(req_scenario)
+                affected_plugs = val.affected_plugs
+                if scope != "all":
+                    tag_ids = val.affected_tags
+            elif scope != "all" and self.engine.affected_tags:
+                tag_ids = list(self.engine.affected_tags)
+
+            safe_label = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in (scenario_label or "all_tags"))
+            ns_idx = int(self.get_namespace_index())
+            if fmt == "json":
+                payload_bytes = export_opcua_client_json_bytes(
+                    tag_store=self.tag_store,
+                    endpoint=self.opc_endpoint,
+                    namespace_uri=self.namespace_uri,
+                    namespace_index=ns_idx,
+                    tag_ids=tag_ids,
+                    scenario_name=scenario_label if tag_ids else None,
+                    affected_plugs=affected_plugs,
+                )
+                filename = f"opcua_tags_{safe_label}.json"
+                await self._send_raw(
+                    writer,
+                    200,
+                    payload_bytes,
+                    "application/json; charset=utf-8",
+                    extra_headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+                )
+                return
+
+            if fmt == "xml":
+                xml_bytes = export_opcua_nodeset_xml(
+                    tag_store=self.tag_store,
+                    endpoint=self.opc_endpoint,
+                    namespace_uri=self.namespace_uri,
+                    tag_ids=tag_ids,
+                    scenario_name=scenario_label if tag_ids else None,
+                )
+                filename = f"opcua_nodeset_{safe_label}.xml"
+                await self._send_raw(
+                    writer,
+                    200,
+                    xml_bytes,
+                    "application/xml; charset=utf-8",
+                    extra_headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+                )
+                return
+
+            await self._send_json(writer, 400, {"error": f"Unsupported export format {fmt!r} (use 'xml' or 'json')"})
             return
 
         if method == "POST" and path == "/api/tags/write":
@@ -170,6 +245,42 @@ class SimulatorWebServer:
             await self._send_json(writer, 200, self.engine.scenario_doc)
             return
 
+        if method == "GET" and path == "/api/scenarios/affected":
+            await self._send_json(writer, 200, {
+                "scenario": self.engine.focused_scenario,
+                "affectedTags": list(self.engine.affected_tags),
+                "affectedPlugs": list(self.engine.affected_plugs),
+            })
+            return
+
+        if method == "POST" and path == "/api/scenarios/focus":
+            payload = self._parse_json(body)
+            if not isinstance(payload, dict):
+                await self._send_json(writer, 400, {"error": "Expected JSON object"})
+                return
+            if payload.get("clear"):
+                self.engine.clear_focus()
+                await self._send_json(writer, 200, {"cleared": True, "state": self.engine.state_dict()})
+                return
+            scenario_name = str(payload.get("scenario") or "")
+            if not scenario_name:
+                await self._send_json(writer, 400, {"error": "Required field: scenario (or clear=true)"})
+                return
+            if "affectedTags" in payload and isinstance(payload["affectedTags"], list):
+                self.engine.set_focus(
+                    scenario_name,
+                    [str(t) for t in payload["affectedTags"]],
+                    list(payload.get("affectedPlugs") or []),
+                )
+            else:
+                self.engine.validate(scenario_name, payload.get("args"), publish_focus=True)
+            await self._send_json(writer, 200, {
+                "scenario": self.engine.focused_scenario,
+                "affectedTags": list(self.engine.affected_tags),
+                "affectedPlugs": list(self.engine.affected_plugs),
+            })
+            return
+
         if method == "PUT" and path == "/api/scenarios":
             payload = self._parse_json(body)
             if not isinstance(payload, dict):
@@ -191,13 +302,16 @@ class SimulatorWebServer:
             if not isinstance(payload, dict) or not payload.get("scenario"):
                 await self._send_json(writer, 400, {"error": "Required field: scenario"})
                 return
+            publish = bool(payload.get("publishFocus", True))
             # Allow validating an unsaved draft scenario document
             if isinstance(payload.get("document"), dict):
                 from .scenario_validator import ScenarioValidator
                 validator = ScenarioValidator(self.tag_store, self.engine.mapping, payload["document"])
                 res = validator.validate_scenario(str(payload["scenario"]), payload.get("args"))
+                if publish:
+                    self.engine.set_focus(str(payload["scenario"]), res.affected_tags, res.affected_plugs)
             else:
-                res = self.engine.validate(str(payload["scenario"]), payload.get("args"))
+                res = self.engine.validate(str(payload["scenario"]), payload.get("args"), publish_focus=publish)
             await self._send_json(writer, 200, res.to_dict())
             return
 
@@ -212,12 +326,23 @@ class SimulatorWebServer:
                     payload.get("args"),
                     reset_first=bool(payload.get("resetFirst", True)),
                     time_scale=float(payload["timeScale"]) if payload.get("timeScale") is not None else None,
+                    restart_if_running=bool(payload.get("restartIfRunning", True)),
                 )
             except RuntimeError as exc:
                 await self._send_json(writer, 409, {"error": str(exc)})
                 return
             status_code = 200 if res.valid else 400
             await self._send_json(writer, status_code, {"validation": res.to_dict(), "state": self.engine.state_dict()})
+            return
+
+        if method == "POST" and path == "/api/scenarios/pause":
+            changed = self.engine.pause()
+            await self._send_json(writer, 200, {"paused": changed or self.engine.status == "paused", "state": self.engine.state_dict()})
+            return
+
+        if method == "POST" and path == "/api/scenarios/resume":
+            changed = self.engine.resume()
+            await self._send_json(writer, 200, {"resumed": changed, "state": self.engine.state_dict()})
             return
 
         if method == "POST" and path == "/api/scenarios/stop":
@@ -269,12 +394,21 @@ class SimulatorWebServer:
         encoded = json.dumps(data).encode("utf-8")
         await self._send_raw(writer, status, encoded, "application/json; charset=utf-8")
 
-    async def _send_raw(self, writer: asyncio.StreamWriter, status: int, body: bytes, content_type: str) -> None:
+    async def _send_raw(
+        self,
+        writer: asyncio.StreamWriter,
+        status: int,
+        body: bytes,
+        content_type: str,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         reason = HTTP_REASONS.get(status, "OK")
+        extra_lines = "".join(f"{k}: {v}\r\n" for k, v in (extra_headers or {}).items())
         header = (
             f"HTTP/1.1 {status} {reason}\r\n"
             f"Content-Type: {content_type}\r\n"
             f"Content-Length: {len(body)}\r\n"
+            f"{extra_lines}"
             f"Cache-Control: no-store\r\n"
             f"Access-Control-Allow-Origin: *\r\n"
             f"Access-Control-Allow-Methods: GET, POST, PUT, OPTIONS\r\n"

@@ -54,7 +54,14 @@
     .badge.running { color: var(--accent); border-color: var(--accent); }
     .badge.passed, .badge.ok { color: var(--ok); border-color: var(--ok); }
     .badge.failed, .badge.error { color: var(--err); border-color: var(--err); }
-    .badge.stopped, .badge.warn { color: var(--warn); border-color: var(--warn); }
+    .badge.stopped, .badge.warn, .badge.paused { color: var(--warn); border-color: var(--warn); }
+    button.btn.warn { background: #78350f; border-color: var(--warn); color: #fff; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+    .chip {
+      font-family: var(--mono); font-size: 11px;
+      background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.45);
+      color: var(--accent); padding: 2px 7px; border-radius: 999px;
+    }
     nav.tabs {
       display: flex;
       gap: 4px;
@@ -200,14 +207,14 @@
       <h1>OPC Simulator — HMI Test Bench</h1>
       <span id="statusBadge" class="badge idle">idle</span>
     </div>
-    <div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
       <span id="endpointText" class="endpoint">Connecting...</span>
+      <a class="btn primary" href="/live-tags" target="opc_live_tags" onclick="return openLiveTagsWindow(event)" style="text-decoration:none;">↗ Live Tags Window (<span id="focusedTagCount">0</span>)</a>
     </div>
   </header>
 
   <nav class="tabs">
     <button class="active" data-tab="editor">Step Editor</button>
-    <button data-tab="tags">Live Tags</button>
     <button data-tab="logs">Run Log (<span id="logCount">0</span>)</button>
     <button data-tab="damap">OPC DA Map</button>
   </nav>
@@ -245,8 +252,9 @@
 
             <div class="toolbar" id="runnerControls">
               <button class="btn" onclick="validateAndPreview()">Validate &amp; Preview</button>
-              <button class="btn success" onclick="startScenario()">▶ Start Scenario</button>
-              <button class="btn danger" onclick="stopScenario()">■ Stop</button>
+              <button class="btn success" id="startBtn" onclick="startScenario()">▶ Start Scenario</button>
+              <button class="btn warn" id="pauseResumeBtn" onclick="togglePauseScenario()">⏸ Pause</button>
+              <button class="btn danger" id="stopBtn" onclick="stopScenario()">■ Stop</button>
               <button class="btn" onclick="resetSimulator()">↺ Reset Tags</button>
               <span class="spacer"></span>
               <label style="color:var(--muted);font-size:11px;">Speed:</label>
@@ -271,7 +279,13 @@
           </div>
 
           <div class="card" id="previewCard" style="display:none;">
-            <h3 id="previewHeading">Expanded Execution Preview</h3>
+            <div class="toolbar">
+              <h3 id="previewHeading" style="margin:0;">Expanded Execution Preview</h3>
+              <span class="spacer"></span>
+              <button class="btn sm primary" onclick="exportScenarioTags('xml')">⬇ Export OPC UA XML</button>
+              <button class="btn sm" onclick="exportScenarioTags('json')">⬇ Export Client JSON</button>
+            </div>
+            <div id="affectedPlugsPreview" class="chips"></div>
             <div class="table-wrap">
               <table>
                 <thead>
@@ -293,35 +307,7 @@
       </div>
     </section>
 
-    <!-- TAB 2: LIVE TAGS -->
-    <section id="tab-tags" class="tab-pane">
-      <div class="card">
-        <div class="toolbar">
-          <input id="tagFilter" placeholder="Filter tags by ID, group, or DA item ID..." style="width:300px;" oninput="renderTags()" />
-          <button class="btn" onclick="resetSimulator()">↺ Reset All Tags</button>
-          <span class="spacer"></span>
-          <span style="color:var(--muted);font-size:11px;">Auto-refreshes every 1s</span>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Tag ID (OPC UA NodeId)</th>
-                <th>Group</th>
-                <th>Type</th>
-                <th>Access</th>
-                <th>Current Value</th>
-                <th>Initial</th>
-                <th>Quick Set (Sim)</th>
-              </tr>
-            </thead>
-            <tbody id="tagsBody"></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 3: RUN LOG -->
+    <!-- TAB 2: RUN LOG -->
     <section id="tab-logs" class="tab-pane">
       <div class="card">
         <div class="toolbar">
@@ -396,6 +382,13 @@
     let activeKind = "scenario"; // "scenario" | "sequence"
     let activeName = "";
     let lastIssues = [];
+    let engineStatus = "idle";
+
+    function openLiveTagsWindow(ev) {
+      if (ev) ev.preventDefault();
+      window.open("/live-tags", "opc_live_tags", "width=1180,height=760,resizable=yes,scrollbars=yes");
+      return false;
+    }
 
     function esc(v) {
       return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -446,7 +439,6 @@
       if (firstSc) { activeKind = "scenario"; activeName = firstSc; }
       renderSidebar();
       renderEditor();
-      renderTags();
       refreshLogs();
 
       setInterval(pollLive, 1000);
@@ -458,8 +450,7 @@
         updateStatusUI(st.data);
         tags = tg.data.tags;
         tagById = Object.fromEntries(tags.map(t => [t.id, t]));
-        if (document.getElementById("tab-tags").classList.contains("active")) renderTags();
-        if (document.getElementById("tab-logs").classList.contains("active") || st.data.engine.status === "running") {
+        if (document.getElementById("tab-logs").classList.contains("active") || st.data.engine.status === "running" || st.data.engine.status === "paused") {
           refreshLogs();
         }
       } catch (_) {}
@@ -467,9 +458,25 @@
 
     function updateStatusUI(data) {
       const eng = data.engine;
+      engineStatus = eng.status;
       const badge = document.getElementById("statusBadge");
       badge.textContent = eng.status + (eng.activeScenario ? ` · ${eng.activeScenario}` : "");
       badge.className = "badge " + eng.status;
+
+      // Start and Stop are intentionally ALWAYS enabled
+      document.getElementById("startBtn").disabled = false;
+      document.getElementById("stopBtn").disabled = false;
+
+      const prBtn = document.getElementById("pauseResumeBtn");
+      if (eng.status === "paused") {
+        prBtn.textContent = "▶ Resume";
+        prBtn.className = "btn success";
+      } else {
+        prBtn.textContent = "⏸ Pause";
+        prBtn.className = "btn warn";
+      }
+
+      document.getElementById("focusedTagCount").textContent = (eng.affectedTags || []).length;
       document.getElementById("endpointText").textContent = `${data.opcuaEndpoint} (ns=${data.namespaceIndex})`;
       document.getElementById("logCount").textContent = eng.logCount;
       document.getElementById("logFileLabel").textContent = eng.logFile || "";
@@ -892,15 +899,17 @@
     async function validateAndPreview() {
       const res = await api("/api/scenarios/validate", {
         method: "POST",
-        body: JSON.stringify({ scenario: activeName, document: doc })
+        body: JSON.stringify({ scenario: activeName, document: doc, publishFocus: true })
       });
       const v = res.data;
       lastIssues = v.issues || [];
       renderEditor();
 
       const fb = document.getElementById("validationFeedback");
+      const aTags = v.affectedTags || [];
+      const aPlugs = v.affectedPlugs || [];
       if (v.valid) {
-        fb.innerHTML = `<div class="ok-box">✓ Valid scenario — ${v.preview.length} expanded step(s), estimated delay ${v.totalEstimatedDelayMs} ms.</div>`;
+        fb.innerHTML = `<div class="ok-box">✓ Valid scenario — ${v.preview.length} expanded step(s), ${aTags.length} tag(s) / ${aPlugs.length} plug(s) published to Live Tags, estimated delay ${v.totalEstimatedDelayMs} ms.</div>`;
       } else {
         fb.innerHTML = `<div class="issue-box"><strong>✗ Validation failed (${v.issues.length} issue${v.issues.length > 1 ? 's' : ''}):</strong><ul>` +
           v.issues.map(is => `<li><code>${esc(is.location)}${is.step ? ' step #' + is.step : ''}</code> [${esc(is.code)}]: ${esc(is.message)}</li>`).join("") +
@@ -910,6 +919,12 @@
       const pc = document.getElementById("previewCard");
       pc.style.display = "block";
       document.getElementById("previewHeading").textContent = `Expanded Execution Preview (${v.preview.length} steps, ${v.totalEstimatedDelayMs} ms total delay)`;
+      const plugsBar = document.getElementById("affectedPlugsPreview");
+      const plugChips = aPlugs.map(p => `<span class="chip" title="${esc(p.tagId)}">${esc(p.equipment)}.${esc(p.plug)}</span>`);
+      const directOnly = aTags.filter(tid => !aPlugs.some(p => p.tagId === tid));
+      const tagChips = directOnly.map(tid => `<span class="chip" style="border-color:var(--border);color:var(--text);">${esc(tid)}</span>`);
+      plugsBar.innerHTML = [...plugChips, ...tagChips].join("");
+
       document.getElementById("previewBody").innerHTML = v.preview.map(p => `
         <tr>
           <td class="mono">${p.order}</td>
@@ -921,6 +936,18 @@
           <td class="mono">${p.delayMs !== null && p.delayMs !== undefined ? p.delayMs : ""}</td>
         </tr>
       `).join("");
+      pollLive();
+    }
+
+    function exportScenarioTags(format) {
+      const params = new URLSearchParams({ format, scope: "focused" });
+      if (activeKind === "scenario" && activeName) params.set("scenario", activeName);
+      const a = document.createElement("a");
+      a.href = `/api/tags/export?${params.toString()}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast(`Exporting ${activeName || "focused"} tags as OPC UA ${format.toUpperCase()}...`);
     }
 
     async function startScenario() {
@@ -928,7 +955,7 @@
       const timeScale = Number(document.getElementById("timeScale").value);
       const res = await api("/api/scenarios/start", {
         method: "POST",
-        body: JSON.stringify({ scenario: activeName, resetFirst: true, timeScale })
+        body: JSON.stringify({ scenario: activeName, resetFirst: true, timeScale, restartIfRunning: true })
       });
       if (!res.ok && res.data.validation) {
         lastIssues = res.data.validation.issues || [];
@@ -938,6 +965,17 @@
         return;
       }
       toast(`Started scenario: ${activeName}`);
+      pollLive();
+    }
+
+    async function togglePauseScenario() {
+      if (engineStatus === "paused") {
+        await api("/api/scenarios/resume", { method: "POST" });
+        toast("Scenario resumed");
+      } else {
+        const res = await api("/api/scenarios/pause", { method: "POST" });
+        toast(res.data.paused ? "Scenario paused" : "No running scenario to pause");
+      }
       pollLive();
     }
 
@@ -951,37 +989,6 @@
       await api("/api/scenarios/reset", { method: "POST" });
       toast("All tags reset to initial values");
       pollLive();
-    }
-
-    function renderTags() {
-      const f = (document.getElementById("tagFilter").value || "").toLowerCase();
-      const rows = tags.filter(t => !f || t.id.toLowerCase().includes(f) || t.group.toLowerCase().includes(f) || t.daItemId.toLowerCase().includes(f));
-      document.getElementById("tagsBody").innerHTML = rows.map(t => `
-        <tr>
-          <td class="mono">${esc(t.id)}</td>
-          <td>${esc(t.group)}</td>
-          <td class="mono">${esc(t.dataType)}</td>
-          <td><span class="${t.access === 'rw' ? 'pill-rw' : 'pill-ro'}">${esc(t.access)}</span></td>
-          <td class="mono"><strong>${esc(JSON.stringify(t.value))}</strong>${t.unit ? ' ' + esc(t.unit) : ''}</td>
-          <td class="mono" style="color:var(--muted)">${esc(JSON.stringify(t.initialValue))}</td>
-          <td>
-            <div style="display:flex;gap:4px;">
-              ${renderValueInput(t.value, t, `quickWriteTag('${esc(t.id)}', VAL)`)}
-            </div>
-          </td>
-        </tr>
-      `).join("");
-    }
-
-    async function quickWriteTag(tagId, rawVal) {
-      try {
-        const val = parseTypedValue(rawVal, tagById[tagId]);
-        await api("/api/tags/write", { method: "POST", body: JSON.stringify({ tagId, value: val }) });
-        toast(`Set ${tagId} = ${JSON.stringify(val)}`);
-        pollLive();
-      } catch (e) {
-        toast("Write failed: " + e.message);
-      }
     }
 
     async function refreshLogs() {

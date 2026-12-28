@@ -42,11 +42,16 @@ class ScenarioEngine:
         self.log_dir = log_dir
         self.time_scale = max(0.01, float(time_scale))
 
-        self.status: str = "idle"  # idle | running | passed | failed | stopped
+        self.status: str = "idle"  # idle | running | paused | passed | failed | stopped
         self.active_scenario: str | None = None
+        self.focused_scenario: str | None = None
+        self.affected_tags: list[str] = []
+        self.affected_plugs: list[dict[str, Any]] = []
         self.last_error: str | None = None
         self.logs: list[LogEntry] = []
         self._stop_event = asyncio.Event()
+        self._pause_event = asyncio.Event()
+        self._pause_event.set()  # set == running (not paused)
         self._task: asyncio.Task[None] | None = None
         self._log_file: Path | None = None
 
@@ -56,9 +61,43 @@ class ScenarioEngine:
         if scenario_doc is not None:
             self.scenario_doc = scenario_doc
 
-    def validate(self, scenario_name: str, args: dict[str, Any] | None = None) -> ValidationResult:
+    def set_focus(self, scenario_name: str, affected_tags: list[str], affected_plugs: list[dict[str, Any]]) -> None:
+        """Publish affected tags/plugs as the active Live Tags focus set."""
+        self.focused_scenario = scenario_name
+        self.affected_tags = list(affected_tags)
+        self.affected_plugs = list(affected_plugs)
+        if self.log_dir is not None:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            out_file = self.log_dir / "active_scenario_tags.json"
+            with out_file.open("w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "updatedAt": utc_now_iso(),
+                        "scenario": self.focused_scenario,
+                        "affectedTags": self.affected_tags,
+                        "affectedPlugs": self.affected_plugs,
+                    },
+                    fh,
+                    indent=2,
+                )
+
+    def clear_focus(self) -> None:
+        self.focused_scenario = None
+        self.affected_tags = []
+        self.affected_plugs = []
+
+    def validate(
+        self,
+        scenario_name: str,
+        args: dict[str, Any] | None = None,
+        *,
+        publish_focus: bool = False,
+    ) -> ValidationResult:
         validator = ScenarioValidator(self.tag_store, self.mapping, self.scenario_doc)
-        return validator.validate_scenario(scenario_name, args)
+        result = validator.validate_scenario(scenario_name, args)
+        if publish_focus:
+            self.set_focus(scenario_name, result.affected_tags, result.affected_plugs)
+        return result
 
     def _record(
         self,
@@ -100,22 +139,51 @@ class ScenarioEngine:
         safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in scenario_name)
         self._log_file = self.log_dir / f"{stamp}_{safe_name}.jsonl"
 
-    async def _sleep_ms(self, duration_ms: int) -> None:
-        if duration_ms <= 0:
+    async def _wait_if_paused(self) -> None:
+        """Suspend execution while paused; cancel immediately if stopped."""
+        while not self._pause_event.is_set():
             if self._stop_event.is_set():
                 raise asyncio.CancelledError("Scenario stopped")
-            return
-        delay_sec = (duration_ms / 1000.0) * self.time_scale
-        try:
-            await asyncio.wait_for(self._stop_event.wait(), timeout=delay_sec)
+            pause_task = asyncio.create_task(self._pause_event.wait())
+            stop_task = asyncio.create_task(self._stop_event.wait())
+            done, pending = await asyncio.wait(
+                {pause_task, stop_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for p in pending:
+                p.cancel()
+            if self._stop_event.is_set():
+                raise asyncio.CancelledError("Scenario stopped")
+        if self._stop_event.is_set():
             raise asyncio.CancelledError("Scenario stopped")
-        except asyncio.TimeoutError:
+
+    async def _sleep_ms(self, duration_ms: int) -> None:
+        if duration_ms <= 0:
+            await self._wait_if_paused()
             return
+        remaining = (duration_ms / 1000.0) * self.time_scale
+        loop = asyncio.get_running_loop()
+        chunk = 0.05  # check pause/stop smoothly every 50 ms
+        while remaining > 0:
+            await self._wait_if_paused()
+            slice_sec = min(remaining, chunk)
+            t0 = loop.time()
+            try:
+                await asyncio.wait_for(self._stop_event.wait(), timeout=slice_sec)
+                raise asyncio.CancelledError("Scenario stopped")
+            except asyncio.TimeoutError:
+                elapsed = loop.time() - t0
+                if self._pause_event.is_set():
+                    remaining = max(0.0, remaining - elapsed)
 
     def state_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
             "activeScenario": self.active_scenario,
+            "focusedScenario": self.focused_scenario,
+            "affectedTags": list(self.affected_tags),
+            "affectedPlugs": list(self.affected_plugs),
+            "paused": self.status == "paused",
             "lastError": self.last_error,
             "logCount": len(self.logs),
             "logFile": str(self._log_file) if self._log_file else None,
@@ -125,10 +193,43 @@ class ScenarioEngine:
     def clear_logs(self) -> None:
         self.logs.clear()
 
+    def pause(self) -> bool:
+        """Pause a running scenario. Returns True if state transitioned to paused."""
+        if self._task is not None and not self._task.done() and self._pause_event.is_set():
+            self._pause_event.clear()
+            self.status = "paused"
+            self._record(
+                self.active_scenario or "(system)",
+                "system",
+                None,
+                "pause",
+                f"Scenario '{self.active_scenario}' paused",
+                status="warn",
+            )
+            return True
+        return False
+
+    def resume(self) -> bool:
+        """Resume a paused scenario. Returns True if state transitioned back to running."""
+        if self._task is not None and not self._task.done() and not self._pause_event.is_set():
+            self.status = "running"
+            self._pause_event.set()
+            self._record(
+                self.active_scenario or "(system)",
+                "system",
+                None,
+                "resume",
+                f"Scenario '{self.active_scenario}' resumed",
+                status="info",
+            )
+            return True
+        return False
+
     def reset(self) -> None:
         """Reset all simulated tags to configured initial values (SIM-01)."""
         if self._task is not None and not self._task.done():
             self._stop_event.set()
+            self._pause_event.set()
         self.tag_store.reset_all()
         self.status = "idle"
         self.last_error = None
@@ -144,6 +245,7 @@ class ScenarioEngine:
     def stop(self) -> None:
         if self._task is not None and not self._task.done():
             self._stop_event.set()
+            self._pause_event.set()
             self.status = "stopped"
 
     async def start(
@@ -153,12 +255,21 @@ class ScenarioEngine:
         *,
         reset_first: bool = True,
         time_scale: float | None = None,
+        restart_if_running: bool = False,
     ) -> ValidationResult:
         """Validate and launch a scenario asynchronously. Returns validation result immediately."""
         if self._task is not None and not self._task.done():
-            raise RuntimeError(f"Scenario {self.active_scenario!r} is already running")
+            if not restart_if_running:
+                raise RuntimeError(f"Scenario {self.active_scenario!r} is already running")
+            prev_task = self._task
+            self._stop_event.set()
+            self._pause_event.set()
+            try:
+                await asyncio.wait_for(prev_task, timeout=2.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                prev_task.cancel()
 
-        validation = self.validate(scenario_name, args)
+        validation = self.validate(scenario_name, args, publish_focus=True)
         if not validation.valid:
             self.status = "failed"
             self.last_error = validation.issues[0].message if validation.issues else "Validation failed"
@@ -176,6 +287,8 @@ class ScenarioEngine:
             self.time_scale = max(0.01, float(time_scale))
 
         self._stop_event = asyncio.Event()
+        self._pause_event = asyncio.Event()
+        self._pause_event.set()
         self.active_scenario = scenario_name
         self.last_error = None
         self.status = "running"
@@ -232,8 +345,7 @@ class ScenarioEngine:
         env: dict[str, Any],
     ) -> None:
         for idx, step in enumerate(steps, start=1):
-            if self._stop_event.is_set():
-                raise asyncio.CancelledError("Scenario stopped")
+            await self._wait_if_paused()
 
             op = step["op"]
 
@@ -280,8 +392,9 @@ class ScenarioEngine:
                 timeout_ms = self._resolve_int(step, "timeoutMs", "timeoutMsParam", env)
                 poll_ms = int(step.get("pollMs", 100))
                 tdef = self.tag_store.get_def(tag_id)
-                deadline = asyncio.get_running_loop().time() + (timeout_ms / 1000.0) * self.time_scale
+                remaining_sec = (timeout_ms / 1000.0) * self.time_scale
                 while True:
+                    await self._wait_if_paused()
                     actual = self.tag_store.get_value(tag_id)
                     if values_equal(actual, expected, tdef.data_type):
                         self._record(
@@ -290,11 +403,12 @@ class ScenarioEngine:
                             tag=tag_id, value=actual,
                         )
                         break
-                    if asyncio.get_running_loop().time() >= deadline:
+                    if remaining_sec <= 0:
                         raise ScenarioFailedError(
                             f"WaitUntil timeout after {timeout_ms} ms on {tag_id}: expected {expected!r}, actual {actual!r}"
                         )
                     await self._sleep_ms(poll_ms)
+                    remaining_sec -= (poll_ms / 1000.0) * self.time_scale
 
             elif op == "rampTag":
                 tag_id = self._resolve_str(step, "tag", "tagParam", env)

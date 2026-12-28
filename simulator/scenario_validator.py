@@ -41,6 +41,8 @@ class ValidationResult:
     issues: list[ValidationIssue] = field(default_factory=list)
     preview: list[PreviewStep] = field(default_factory=list)
     total_estimated_delay_ms: int = 0
+    affected_tags: list[str] = field(default_factory=list)
+    affected_plugs: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -50,6 +52,8 @@ class ValidationResult:
             "issues": [i.to_dict() for i in self.issues],
             "preview": [p.to_dict() for p in self.preview],
             "totalEstimatedDelayMs": self.total_estimated_delay_ms,
+            "affectedTags": list(self.affected_tags),
+            "affectedPlugs": list(self.affected_plugs),
         }
 
 
@@ -738,10 +742,56 @@ class ScenarioValidator:
                     walk_steps(seq_steps, child_env, f"sequence:{seq_name}", (*call_stack, seq_name))
 
         walk_steps(steps, env, f"scenario:{scenario_name}", (f"scenario:{scenario_name}",))
+
+        # Build reverse lookup: tagId -> [(equipment, plug), ...]
+        reverse_plugs: dict[str, list[tuple[str, str]]] = {}
+        for eq_id, eq_entry in self.equipment_map.items():
+            if not isinstance(eq_entry, dict):
+                continue
+            for plug_name, mapped_tag in (eq_entry.get("plugs") or {}).items():
+                reverse_plugs.setdefault(str(mapped_tag), []).append((str(eq_id), str(plug_name)))
+
+        affected_tags: list[str] = []
+        seen_tags: set[str] = set()
+        plug_records: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+        def register_tag(tag_id: str, op_name: str, eq: str | None = None, plug: str | None = None) -> None:
+            if not self.tag_store.has_tag(tag_id):
+                return
+            if tag_id not in seen_tags:
+                seen_tags.add(tag_id)
+                affected_tags.append(tag_id)
+            da_item_id = self.tag_store.get_def(tag_id).da_item_id
+            pairs = [(eq, plug)] if (eq and plug) else reverse_plugs.get(tag_id, [])
+            for p_eq, p_name in pairs:
+                key = (p_eq, p_name, tag_id)
+                rec = plug_records.get(key)
+                if rec is None:
+                    rec = {
+                        "equipment": p_eq,
+                        "plug": p_name,
+                        "tagId": tag_id,
+                        "daItemId": da_item_id,
+                        "ops": [],
+                    }
+                    plug_records[key] = rec
+                if op_name not in rec["ops"]:
+                    rec["ops"].append(op_name)
+
+        for pstep in preview:
+            if pstep.resolved_tag:
+                register_tag(pstep.resolved_tag, pstep.op, pstep.equipment, pstep.plug)
+            batch = (pstep.details or {}).get("values")
+            if isinstance(batch, dict):
+                for t_id in batch.keys():
+                    register_tag(str(t_id), pstep.op)
+
         return ValidationResult(
             valid=not any(i.severity == "error" for i in issues),
             scenario_name=scenario_name,
             issues=issues,
             preview=preview,
             total_estimated_delay_ms=total_delay_ms,
+            affected_tags=affected_tags,
+            affected_plugs=list(plug_records.values()),
         )

@@ -189,6 +189,81 @@ class TestScenarioValidationAndEngine(unittest.IsolatedAsyncioTestCase):
         seq2 = extract_transitions(self.engine.logs)
         self.assertEqual(seq2, expected_seq)
 
+    async def test_affected_plugs_and_tags_published(self) -> None:
+        val = self.engine.validate("ReplayTwoPoints", publish_focus=True)
+        self.assertTrue(val.valid)
+        self.assertEqual(
+            val.affected_tags,
+            [
+                "Points.P101.Direction",
+                "Points.P101.LockStatus",
+                "Points.P205.Direction",
+                "Points.P205.LockStatus",
+            ],
+        )
+        self.assertEqual(
+            [(p["equipment"], p["plug"], p["tagId"]) for p in val.affected_plugs],
+            [
+                ("P101", "Direction", "Points.P101.Direction"),
+                ("P101", "LockStatus", "Points.P101.LockStatus"),
+                ("P205", "Direction", "Points.P205.Direction"),
+                ("P205", "LockStatus", "Points.P205.LockStatus"),
+            ],
+        )
+        self.assertEqual(self.engine.focused_scenario, "ReplayTwoPoints")
+        published_file = self.log_dir / "active_scenario_tags.json"
+        self.assertTrue(published_file.exists())
+        saved = json.loads(published_file.read_text(encoding="utf-8"))
+        self.assertEqual(saved["scenario"], "ReplayTwoPoints")
+        self.assertEqual(saved["affectedTags"], val.affected_tags)
+
+    async def test_pause_resume_and_restart_on_start(self) -> None:
+        # Start a scenario slow enough to pause mid-run
+        self.doc["scenarios"]["SlowPauseTest"] = [
+            {"op": "setTag", "tag": "MotorRunning", "value": True},
+            {"op": "wait", "durationMs": 400},
+            {"op": "setTag", "tag": "MotorSpeed", "value": 500.0},
+            {"op": "wait", "durationMs": 400},
+            {"op": "setTag", "tag": "MotorSpeed", "value": 1000.0},
+        ]
+        val = await self.engine.start("SlowPauseTest", time_scale=1.0)
+        self.assertTrue(val.valid)
+        await asyncio.sleep(0.1)
+        self.assertTrue(self.engine.pause())
+        self.assertEqual(self.engine.status, "paused")
+        # Wait longer than the remaining step delay — must NOT advance while paused!
+        await asyncio.sleep(0.45)
+        self.assertEqual(self.engine.status, "paused")
+        self.assertEqual(self.store.get_value("MotorSpeed"), 0.0)
+
+        # Resume and confirm it finishes cleanly
+        self.assertTrue(self.engine.resume())
+        self.assertEqual(self.engine.status, "running")
+        assert self.engine._task is not None
+        await self.engine._task
+        self.assertEqual(self.engine.status, "passed")
+        self.assertEqual(self.store.get_value("MotorSpeed"), 1000.0)
+
+        # Start while paused -> cleanly restarts without error!
+        await self.engine.start("SlowPauseTest", time_scale=1.0)
+        await asyncio.sleep(0.1)
+        self.assertTrue(self.engine.pause())
+        val_restart = await self.engine.start("ReplayTwoPoints", time_scale=0.01, restart_if_running=True)
+        self.assertTrue(val_restart.valid)
+        assert self.engine._task is not None
+        await self.engine._task
+        self.assertEqual(self.engine.status, "passed")
+        self.assertEqual(self.engine.active_scenario, "ReplayTwoPoints")
+
+        # Stop while paused -> immediately exits to stopped
+        await self.engine.start("SlowPauseTest", time_scale=1.0)
+        await asyncio.sleep(0.1)
+        self.assertTrue(self.engine.pause())
+        self.engine.stop()
+        assert self.engine._task is not None
+        await asyncio.wait_for(self.engine._task, timeout=1.0)
+        self.assertEqual(self.engine.status, "stopped")
+
 
 class TestOpcUaAndWebIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_at01_opcua_and_web_api(self) -> None:
@@ -265,6 +340,52 @@ class TestOpcUaAndWebIntegration(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(code, 200)
                 self.assertTrue(val["valid"])
                 self.assertEqual(len(val["preview"]), 6)
+                self.assertEqual(len(val["affectedPlugs"]), 4)
+
+                # Separate Live Tags window endpoint serves HTML
+                def _http_raw(url: str) -> tuple[int, bytes, str]:
+                    with urllib.request.urlopen(url, timeout=10) as resp:
+                        return resp.status, resp.read(), resp.headers.get("Content-Type", "")
+
+                live_code, live_body, live_ct = await asyncio.to_thread(_http_raw, f"{base}/live-tags")
+                self.assertEqual(live_code, 200)
+                self.assertIn("text/html", live_ct)
+                self.assertIn(b"Live Tags Monitor", live_body)
+
+                # Published affected plugs/tags available via API
+                aff_code, aff = await asyncio.to_thread(_http_req, f"{base}/api/scenarios/affected")
+                self.assertEqual(aff_code, 200)
+                self.assertEqual(aff["scenario"], "ReplayTwoPoints")
+                self.assertEqual(len(aff["affectedTags"]), 4)
+
+                # Export focused tags as standard OPC UA NodeSet2 XML
+                xml_code, xml_bytes, xml_ct = await asyncio.to_thread(
+                    _http_raw, f"{base}/api/tags/export?format=xml&scope=focused",
+                )
+                self.assertEqual(xml_code, 200)
+                self.assertIn("application/xml", xml_ct)
+                import xml.etree.ElementTree as ET
+                xml_root = ET.fromstring(xml_bytes)
+                ua_vars = xml_root.findall(".//{http://opcfoundation.org/UA/2011/03/UANodeSet.xsd}UAVariable")
+                exported_ids = {v.attrib["NodeId"] for v in ua_vars}
+                self.assertEqual(
+                    exported_ids,
+                    {
+                        "ns=1;s=Points.P101.Direction",
+                        "ns=1;s=Points.P101.LockStatus",
+                        "ns=1;s=Points.P205.Direction",
+                        "ns=1;s=Points.P205.LockStatus",
+                    },
+                )
+
+                # Export focused tags as OPC UA client JSON
+                json_code, exp_json = await asyncio.to_thread(
+                    _http_req, f"{base}/api/tags/export?format=json&scope=focused",
+                )
+                self.assertEqual(json_code, 200)
+                self.assertEqual(exp_json["nodeCount"], 4)
+                self.assertEqual(exp_json["scope"], "focused")
+                self.assertIn("P101.Direction", exp_json["nodes"][0]["plugs"])
 
                 code, start_res = await asyncio.to_thread(
                     _http_req, f"{base}/api/scenarios/start", "POST",
