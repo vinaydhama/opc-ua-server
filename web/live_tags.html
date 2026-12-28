@@ -129,7 +129,10 @@
         <button class="btn active" id="scopeFocusedBtn" onclick="setScope('focused')">Focused Only (<span id="focusedCount">0</span>)</button>
         <button class="btn" id="scopeAllBtn" onclick="setScope('all')">All Tags (<span id="allCount">0</span>)</button>
         <button class="btn" onclick="clearFocus()" title="Clear scenario focus filter">Clear Focus</button>
-        <input id="tagFilter" placeholder="Filter by tag ID, plug, group, DA item..." style="width:240px;" oninput="renderTable()" />
+        <select id="groupFilter" onchange="renderTable()" style="width:160px;">
+          <option value="">All groups</option>
+        </select>
+        <input id="tagFilter" placeholder="Filter by tag ID, equipment, plug, path..." style="width:250px;" oninput="renderTable()" />
         <span class="spacer"></span>
         <button class="btn primary" onclick="exportTags('xml')" title="Download standard OPC UA NodeSet2 XML file">⬇ Export OPC UA XML</button>
         <button class="btn" onclick="exportTags('json')" title="Download OPC UA client tag list JSON file">⬇ Export Client JSON</button>
@@ -331,6 +334,21 @@
       bar.innerHTML = [...plugChips, ...tagChips].join("");
     }
 
+    const MAX_RENDERED_ROWS = 200;
+    let lastGroupOptionsKey = "";
+
+    function syncGroupOptions() {
+      const groups = [...new Set(tags.map(t => t.group))].sort();
+      const key = groups.join("|");
+      if (key === lastGroupOptionsKey) return;
+      lastGroupOptionsKey = key;
+      const sel = document.getElementById("groupFilter");
+      const current = sel.value;
+      sel.innerHTML = `<option value="">All groups (${groups.length})</option>` +
+        groups.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join("");
+      sel.value = groups.includes(current) ? current : "";
+    }
+
     function renderTable() {
       // Avoid clobbering an input the user is actively typing in
       const active = document.activeElement;
@@ -338,6 +356,7 @@
         return;
       }
 
+      const grp = (document.getElementById("groupFilter").value || "");
       const f = (document.getElementById("tagFilter").value || "").toLowerCase();
       const focusSet = new Set(affectedTags);
       const plugMap = plugsMapByTag();
@@ -348,24 +367,37 @@
         const orderIndex = Object.fromEntries(affectedTags.map((id, i) => [id, i]));
         rows = tags.filter(t => focusSet.has(t.id)).sort((a, b) => orderIndex[a.id] - orderIndex[b.id]);
       }
+      if (grp) {
+        rows = rows.filter(t => t.group === grp);
+      }
       if (f) {
         rows = rows.filter(t =>
           t.id.toLowerCase().includes(f) ||
           t.group.toLowerCase().includes(f) ||
+          (t.equipment || "").toLowerCase().includes(f) ||
+          (t.property || "").toLowerCase().includes(f) ||
+          (t.opcUaRelativePath || "").toLowerCase().includes(f) ||
+          (t.clusterName || "").toLowerCase().includes(f) ||
           (t.daItemId || "").toLowerCase().includes(f) ||
           (plugMap[t.id] || []).some(p => p.toLowerCase().includes(f))
         );
       }
 
-      document.getElementById("tagsBody").innerHTML = rows.map(t => {
+      const totalMatching = rows.length;
+      const truncated = totalMatching > MAX_RENDERED_ROWS;
+      const visible = truncated ? rows.slice(0, MAX_RENDERED_ROWS) : rows;
+
+      const bodyHtml = visible.map(t => {
         const isFocused = focusSet.has(t.id);
         const isChanged = (changedUntil[t.id] || 0) > now;
-        const plugsText = (plugMap[t.id] || []).join(", ");
+        const plugsText = (plugMap[t.id] || []).join(", ") || (t.equipment && t.property ? `${t.equipment}.${t.property}` : "");
+        const metaLine = [t.opcUaRelativePath, t.clusterName ? `[${t.clusterName}]` : ""].filter(Boolean).join(" ");
         return `
           <tr class="${isFocused ? 'focused-row' : ''} ${isChanged ? 'changed' : ''}">
             <td class="mono">
               <div><strong>${esc(t.id)}</strong></div>
               <div class="muted">ns=${nsIndex};s=${esc(t.id)}</div>
+              ${metaLine ? `<div class="muted" style="font-size:10px;opacity:0.85;">${esc(metaLine)}</div>` : ""}
             </td>
             <td class="mono">${esc(plugsText)}</td>
             <td class="mono">${esc(t.dataType)}</td>
@@ -376,7 +408,14 @@
             <td>${renderValueInput(t.value, t)}</td>
           </tr>
         `;
-      }).join("") || `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px;">No tags match the current filter.</td></tr>`;
+      }).join("");
+
+      const footerRow = truncated
+        ? `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:12px;">Showing first ${MAX_RENDERED_ROWS} of ${totalMatching} matching tags. Use the group selector, search box, or scenario focus to narrow.</td></tr>`
+        : "";
+
+      document.getElementById("tagsBody").innerHTML = (bodyHtml + footerRow) ||
+        `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:20px;">No tags match the current filter.</td></tr>`;
     }
 
     async function poll() {
@@ -384,7 +423,7 @@
         const [st, tg] = await Promise.all([api("/api/status"), api("/api/tags")]);
         nsIndex = st.namespaceIndex;
         engineStatus = st.engine.status;
-        document.getElementById("endpointText").textContent = `${st.opcuaEndpoint} (ns=${nsIndex})`;
+        document.getElementById("endpointText").textContent = `${st.opcuaEndpoint} (ns=${nsIndex}, v${st.schemaVersion || 1}, ${st.tagCount || tg.tags.length} tags)`;
 
         const now = Date.now();
         for (const t of tg.tags) {
@@ -401,6 +440,7 @@
         affectedTags = tg.affectedTags || st.engine.affectedTags || [];
         affectedPlugs = tg.affectedPlugs || st.engine.affectedPlugs || [];
 
+        syncGroupOptions();
         renderHeaderAndChips();
         renderTable();
       } catch (_) {}

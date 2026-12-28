@@ -27,9 +27,11 @@ from simulator.tag_store import TagStore, load_project_mapping
 from simulator.web_server import SimulatorWebServer
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-TAGS_PATH = BASE_DIR / "config" / "tags.json"
+TAGS_PATH = BASE_DIR / "config" / "demo_tags.json"
 MAPPING_PATH = BASE_DIR / "config" / "project_mapping.json"
 SCENARIOS_PATH = BASE_DIR / "scenarios" / "default_scenarios.json"
+V2_TAGS_PATH = BASE_DIR / "config" / "tags.json"
+V2_SCENARIOS_PATH = BASE_DIR / "scenarios" / "sgp_scenarios.json"
 
 
 def _http_req(url: str, method: str = "GET", payload: dict | None = None) -> tuple[int, dict]:
@@ -402,6 +404,195 @@ class TestOpcUaAndWebIntegration(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(st["engine"]["status"], "passed")
                 self.assertEqual(store.get_value("MotorRunning"), False)
                 self.assertEqual(store.get_value("MotorSpeed"), 0.0)
+            finally:
+                await web.stop()
+                await opc.stop()
+
+
+class TestSchemaV2Support(unittest.IsolatedAsyncioTestCase):
+    def test_v2_tags_json_counts_and_auto_mapping(self) -> None:
+        raw = json.loads(V2_TAGS_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(raw["schemaVersion"], 2)
+        store = TagStore.from_json_file(V2_TAGS_PATH)
+        summary = store.schema_summary()
+        self.assertEqual(summary["schemaVersion"], 2)
+        self.assertEqual(summary["equipmentCount"], raw["summary"]["equipmentCount"])
+        self.assertEqual(summary["publishedPlugCount"], raw["summary"]["publishedPlugCount"])
+        self.assertEqual(summary["unresolvedStatusCount"], raw["summary"]["unresolvedStatusCount"])
+        self.assertEqual(summary["equipmentCount"], 96)
+        self.assertEqual(summary["publishedPlugCount"], 334)
+        self.assertEqual(summary["unresolvedStatusCount"], 322)
+
+        # Verify each Point received 8 separate published plugs and each Signal received 1.
+        mapping = store.merge_equipment_mapping(load_project_mapping(MAPPING_PATH))
+        adv = mapping["equipment"]["ADV_01_ORY"]
+        self.assertEqual(adv["type"], "Points")
+        self.assertEqual(len(adv["plugs"]), 8)
+        self.assertEqual(adv["plugs"]["PointPositionStatus"], "Points.ADV_01_ORY.PointPositionStatus")
+        self.assertEqual(mapping["equipment"]["CEA_V1_P"]["plugs"]["SignalState"], "Signals.CEA_V1_P.SignalState")
+        # Tracks have 0 explicit OPC UA paths — nothing fabricated
+        self.assertEqual(mapping["equipment"]["VP_01"]["plugs"], {})
+
+    def test_v2_auto_generates_plugs_and_substitutes_identifier_when_tags_omitted(self) -> None:
+        v2_doc = {
+            "schemaVersion": 2,
+            "equipmentTypes": {
+                "ElectricalSections": {
+                    "ghilSymbol": "ElectricalSection",
+                    "properties": [
+                        {
+                            "key": "ElectricalSectionStatus",
+                            "dataType": "Int32",
+                            "defaultValue": -1,
+                            "opcUaRelativePath": "ABS_HT_[IDENTIFIER].AnonymousMessageFromWSICtoTS.GSC.iEqpState",
+                            "clusterName": "TrackFMO",
+                            "autoSubscription": True,
+                        },
+                        {
+                            "key": "MovementAuthorizationStatus",
+                            "dataType": "Int32",
+                            "defaultValue": 2,
+                            "opcUaRelativePath": "[IDENTIFIER]_AUM.ElectricalSection_TrainMovementRestriction_State.GSC.iEqpState",
+                            "clusterName": "TrackFMO",
+                            "autoSubscription": True,
+                        },
+                        {
+                            "key": "WSICIdentifier",
+                            "dataType": "String",
+                            "defaultValue": "",
+                            "opcUaRelativePath": None,
+                            "clusterName": "",
+                            "autoSubscription": False,
+                        },
+                    ],
+                },
+            },
+            "equipment": {
+                "ElectricalSections": [
+                    {"name": "SE_NORTH", "systemDbId": "101", "attributes": {"name": "SE_NORTH"}},
+                    {"name": "SE_SOUTH", "systemDbId": "102", "attributes": {"name": "SE_SOUTH"}},
+                ],
+            },
+            # Explicitly override one plug to rw + custom initialValue while others are auto-generated
+            "tags": [
+                {
+                    "id": "ElectricalSections.SE_NORTH.ElectricalSectionStatus",
+                    "daItemId": "ElectricalSections.SE_NORTH.ElectricalSectionStatus",
+                    "group": "ElectricalSections",
+                    "equipment": "SE_NORTH",
+                    "property": "ElectricalSectionStatus",
+                    "dataType": "Int32",
+                    "initialValue": 7,
+                    "access": "rw",
+                }
+            ],
+        }
+        store = TagStore.from_dict(v2_doc)
+        summary = store.schema_summary()
+        self.assertEqual(summary["equipmentCount"], 2)
+        self.assertEqual(summary["publishedPlugCount"], 4)  # 2 eq * 2 explicit-path props
+        self.assertEqual(summary["unresolvedStatusCount"], 2)  # 2 eq * 1 null-path prop
+
+        north_status = store.get_def("ElectricalSections.SE_NORTH.ElectricalSectionStatus")
+        self.assertEqual(north_status.initial_value, 7)
+        self.assertTrue(north_status.writable)
+        self.assertEqual(
+            north_status.opcua_relative_path,
+            "ABS_HT_SE_NORTH.AnonymousMessageFromWSICtoTS.GSC.iEqpState",
+        )
+        self.assertTrue(north_status.auto_subscription)
+
+        south_aum = store.get_def("ElectricalSections.SE_SOUTH.MovementAuthorizationStatus")
+        self.assertEqual(south_aum.initial_value, 2)
+        self.assertFalse(south_aum.writable)
+        self.assertEqual(
+            south_aum.opcua_relative_path,
+            "SE_SOUTH_AUM.ElectricalSection_TrainMovementRestriction_State.GSC.iEqpState",
+        )
+
+    async def test_v2_sgp_scenarios_validate_and_pass(self) -> None:
+        store = TagStore.from_json_file(V2_TAGS_PATH)
+        mapping = store.merge_equipment_mapping(load_project_mapping(MAPPING_PATH))
+        doc = load_scenario_file(V2_SCENARIOS_PATH)
+        with tempfile.TemporaryDirectory() as td:
+            engine = ScenarioEngine(store, mapping, doc, log_dir=Path(td), time_scale=0.01)
+            for name in sorted(doc["scenarios"].keys()):
+                val, status = await engine.run_to_completion(name)
+                self.assertTrue(val.valid, f"{name} invalid: {[i.to_dict() for i in val.issues]}")
+                self.assertEqual(status, "passed", f"{name} failed: {engine.last_error}")
+
+    async def test_v2_opcua_hierarchy_export_and_schema_api(self) -> None:
+        from simulator.opcua_export import export_opcua_client_json, export_opcua_nodeset_xml
+        import xml.etree.ElementTree as ET
+
+        store = TagStore.from_json_file(V2_TAGS_PATH)
+        mapping = store.merge_equipment_mapping(load_project_mapping(MAPPING_PATH))
+        doc = load_scenario_file(V2_SCENARIOS_PATH)
+
+        with tempfile.TemporaryDirectory() as td:
+            engine = ScenarioEngine(store, mapping, doc, log_dir=Path(td), time_scale=0.01)
+            opc_port = 48441
+            web_port = 18082
+            endpoint = f"opc.tcp://127.0.0.1:{opc_port}/freeopcua/server/"
+            ns_uri = "urn:opcua:hmi-simulator-v2-test"
+            opc = OpcUaSimulatorServer(store, endpoint, "V2 Test Sim", "urn:opcua:v2test", ns_uri)
+            await opc.init()
+            web = SimulatorWebServer(
+                "127.0.0.1", web_port, BASE_DIR / "web", store, engine, V2_SCENARIOS_PATH,
+                endpoint, ns_uri, lambda: opc.ns_idx,
+            )
+            await opc.start()
+            await web.start()
+            try:
+                base = f"http://127.0.0.1:{web_port}"
+                code, schema = await asyncio.to_thread(_http_req, f"{base}/api/schema")
+                self.assertEqual(code, 200)
+                self.assertEqual(schema["schemaVersion"], 2)
+                self.assertEqual(schema["publishedPlugCount"], 334)
+                self.assertNotIn("unresolvedStatuses", schema)
+
+                code, schema_full = await asyncio.to_thread(_http_req, f"{base}/api/schema?includeUnresolved=1&group=Tracks")
+                self.assertEqual(code, 200)
+                self.assertEqual(len(schema_full["unresolvedStatuses"]), 56)
+
+                code, sig_tags = await asyncio.to_thread(_http_req, f"{base}/api/tags?group=Signals")
+                self.assertEqual(code, 200)
+                self.assertEqual(sig_tags["schemaVersion"], 2)
+                self.assertEqual(sig_tags["totalTags"], 334)
+                self.assertEqual(len(sig_tags["tags"]), 30)
+
+                # Verify OPC UA hierarchy: Simulator -> Points -> ADV_01_ORY -> PointPositionStatus
+                async with Client(url=endpoint) as client:
+                    ns_idx = await client.get_namespace_index(ns_uri)
+                    node = client.get_node(ua.NodeId("Points.ADV_01_ORY.PointPositionStatus", ns_idx))
+                    self.assertEqual(await node.read_value(), 0)
+                    desc = await node.read_description()
+                    self.assertIn("pointDetectedPosition.GSC.iEqpState", desc.Text)
+
+                    eq_folder = client.get_node(ua.NodeId("Equipment.Points.ADV_01_ORY", ns_idx))
+                    children = await eq_folder.get_children()
+                    self.assertEqual(len(children), 8)
+
+                    # Read-only status plug rejects external HMI write
+                    with self.assertRaises(ua.UaStatusCodeError):
+                        await node.write_value(1, ua.VariantType.Int32)
+
+                # Verify exports contain v2 metadata & Equipment folders
+                val = engine.validate("SGP_MoveTwoPointsNormal")
+                cjson = export_opcua_client_json(
+                    store, endpoint, ns_uri, opc.ns_idx,
+                    tag_ids=val.affected_tags, scenario_name="SGP_MoveTwoPointsNormal", affected_plugs=val.affected_plugs,
+                )
+                first_node = cjson["nodes"][0]
+                self.assertIn("equipment", first_node)
+                self.assertIn("opcUaRelativePath", first_node)
+
+                xml_bytes = export_opcua_nodeset_xml(
+                    store, endpoint, ns_uri, tag_ids=val.affected_tags, scenario_name="SGP_MoveTwoPointsNormal"
+                )
+                root = ET.fromstring(xml_bytes)
+                node_ids = [el.attrib.get("NodeId", "") for el in root]
+                self.assertTrue(any(n.startswith("ns=1;s=Equipment.Points.ADV_01_ORY") for n in node_ids))
             finally:
                 await web.stop()
                 await opc.stop()

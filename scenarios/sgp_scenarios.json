@@ -1,0 +1,223 @@
+{
+  "schemaVersion": 1,
+  "description": "Sample scenarios targeting schemaVersion 2 SGP_SysDB/GHLICSchema per-equipment plugs (all simulated feedback only).",
+  "sequences": {
+    "SetPointNormal": {
+      "parameters": {
+        "point": "equipmentId",
+        "delayMs": "integer"
+      },
+      "steps": [
+        {
+          "op": "setPlug",
+          "equipmentParam": "point",
+          "plug": "PointControlModeStatus",
+          "value": 1
+        },
+        {
+          "op": "wait",
+          "durationMsParam": "delayMs"
+        },
+        {
+          "op": "setPlug",
+          "equipmentParam": "point",
+          "plug": "PointPositionStatus",
+          "value": 1
+        }
+      ]
+    },
+    "SetPointReverse": {
+      "parameters": {
+        "point": "equipmentId",
+        "delayMs": "integer"
+      },
+      "steps": [
+        {
+          "op": "setPlug",
+          "equipmentParam": "point",
+          "plug": "PointControlModeStatus",
+          "value": 1
+        },
+        {
+          "op": "wait",
+          "durationMsParam": "delayMs"
+        },
+        {
+          "op": "setPlug",
+          "equipmentParam": "point",
+          "plug": "PointPositionStatus",
+          "value": 2
+        }
+      ]
+    },
+    "SetPointLossOfDetection": {
+      "parameters": {
+        "point": "equipmentId",
+        "delayMs": "integer"
+      },
+      "steps": [
+        {
+          "op": "setPlug",
+          "equipmentParam": "point",
+          "plug": "PointPositionStatus",
+          "value": 0
+        },
+        {
+          "op": "wait",
+          "durationMsParam": "delayMs"
+        },
+        {
+          "op": "log",
+          "message": "Simulated loss of detection on point {point}"
+        }
+      ]
+    },
+    "SetSignalAspect": {
+      "parameters": {
+        "signal": "equipmentId",
+        "aspectState": "integer",
+        "delayMs": "integer"
+      },
+      "steps": [
+        {
+          "op": "setPlug",
+          "equipmentParam": "signal",
+          "plug": "SignalState",
+          "valueParam": "aspectState"
+        },
+        {
+          "op": "wait",
+          "durationMsParam": "delayMs"
+        }
+      ]
+    }
+  },
+  "scenarios": {
+    "SGP_MoveTwoPointsNormal": [
+      {
+        "op": "log",
+        "message": "Starting SGP point sequence for ADV_01_ORY and ADV_02_ORY"
+      },
+      {
+        "op": "call",
+        "sequence": "SetPointNormal",
+        "args": {
+          "point": "ADV_01_ORY",
+          "delayMs": 500
+        }
+      },
+      {
+        "op": "call",
+        "sequence": "SetPointNormal",
+        "args": {
+          "point": "ADV_02_ORY",
+          "delayMs": 500
+        }
+      },
+      {
+        "op": "assertTag",
+        "tag": "Points.ADV_01_ORY.PointPositionStatus",
+        "expected": 1
+      },
+      {
+        "op": "assertTag",
+        "tag": "Points.ADV_02_ORY.PointPositionStatus",
+        "expected": 1
+      }
+    ],
+    "SGP_PointFaultAndRecovery": [
+      {
+        "op": "call",
+        "sequence": "SetPointNormal",
+        "args": {
+          "point": "ADV_01_ORY",
+          "delayMs": 300
+        }
+      },
+      {
+        "op": "call",
+        "sequence": "SetPointLossOfDetection",
+        "args": {
+          "point": "ADV_01_ORY",
+          "delayMs": 500
+        }
+      },
+      {
+        "op": "call",
+        "sequence": "SetPointReverse",
+        "args": {
+          "point": "ADV_01_ORY",
+          "delayMs": 300
+        }
+      }
+    ],
+    "SGP_SignalAspectCycle": [
+      {
+        "op": "log",
+        "message": "Cycling simulated SignalState on CEA_V1_P and ORY_V1_P"
+      },
+      {
+        "op": "call",
+        "sequence": "SetSignalAspect",
+        "args": {
+          "signal": "CEA_V1_P",
+          "aspectState": 1,
+          "delayMs": 500
+        }
+      },
+      {
+        "op": "call",
+        "sequence": "SetSignalAspect",
+        "args": {
+          "signal": "ORY_V1_P",
+          "aspectState": 2,
+          "delayMs": 500
+        }
+      },
+      {
+        "op": "call",
+        "sequence": "SetSignalAspect",
+        "args": {
+          "signal": "CEA_V1_P",
+          "aspectState": -1,
+          "delayMs": 300
+        }
+      }
+    ],
+    "SGP_PointInhibitionCheck": [
+      {
+        "op": "setPlug",
+        "equipment": "ADV_01_ORY",
+        "plug": "PointInhibitionStatus",
+        "value": 1
+      },
+      {
+        "op": "setPlug",
+        "equipment": "ADV_01_ORY",
+        "plug": "PointBlockingStatus",
+        "value": 1
+      },
+      {
+        "op": "wait",
+        "durationMs": 500
+      },
+      {
+        "op": "assertTag",
+        "tag": "Points.ADV_01_ORY.PointInhibitionStatus",
+        "expected": 1
+      },
+      {
+        "op": "setPlug",
+        "equipment": "ADV_01_ORY",
+        "plug": "PointInhibitionStatus",
+        "value": 2
+      },
+      {
+        "op": "setPlug",
+        "equipment": "ADV_01_ORY",
+        "plug": "PointBlockingStatus",
+        "value": 2
+      }
+    ]
+  }
+}

@@ -446,10 +446,8 @@
 
     async function pollLive() {
       try {
-        const [st, tg] = await Promise.all([api("/api/status"), api("/api/tags")]);
+        const st = await api("/api/status");
         updateStatusUI(st.data);
-        tags = tg.data.tags;
-        tagById = Object.fromEntries(tags.map(t => [t.id, t]));
         if (document.getElementById("tab-logs").classList.contains("active") || st.data.engine.status === "running" || st.data.engine.status === "paused") {
           refreshLogs();
         }
@@ -642,17 +640,31 @@
 
         if (step.op === "setPlug") {
           const useEqParam = Boolean(step.equipmentParam);
-          const eqVal = useEqParam ? step.equipmentParam : (step.equipment || eqKeys[0] || "");
+          const typeMap = mapping.equipmentTypes || {};
+          const typeKeys = Object.keys(typeMap).filter(t => (typeMap[t] || []).some(e => Object.keys(mapping.equipment[e]?.plugs || {}).length > 0)).sort();
+          const currentEqType = !useEqParam ? (mapping.equipment[step.equipment]?.type || "") : "";
+          const selectedType = step._uiType || currentEqType || "";
+          const filteredEqKeys = (selectedType && typeMap[selectedType])
+            ? typeMap[selectedType].filter(e => Object.keys(mapping.equipment[e]?.plugs || {}).length > 0)
+            : eqKeys.filter(e => Object.keys(mapping.equipment[e]?.plugs || {}).length > 0);
+          const eqVal = useEqParam ? step.equipmentParam : (step.equipment || filteredEqKeys[0] || eqKeys[0] || "");
           const plugs = useEqParam
             ? [...new Set(Object.values(mapping.equipment).flatMap(e => Object.keys(e.plugs || {})))].sort()
             : Object.keys(mapping.equipment[eqVal]?.plugs || {}).sort();
           const resolvedTagId = !useEqParam ? mapping.equipment[eqVal]?.plugs?.[step.plug] : null;
           const tdef = resolvedTagId ? tagById[resolvedTagId] : null;
           fieldsHtml = `
+            ${typeKeys.length > 1 && !useEqParam ? `
+              <div class="field"><label>Type</label>
+                <select class="mono" onchange="setStepEquipmentType(${i}, this.value)">
+                  <option value="">All types</option>
+                  ${typeKeys.map(t => `<option value="${esc(t)}" ${selectedType === t ? 'selected' : ''}>${esc(t)}</option>`).join("")}
+                </select>
+              </div>` : ""}
             <div class="field"><label>Equipment</label>
               <select class="mono" onchange="setStepEquipment(${i}, this.value)">
                 ${seqParams.length ? `<optgroup label="Parameters">${seqParams.map(p => `<option value="param:${esc(p)}" ${step.equipmentParam === p ? 'selected' : ''}>param: ${esc(p)}</option>`).join("")}</optgroup>` : ""}
-                <optgroup label="Equipment">${eqKeys.map(e => `<option value="${esc(e)}" ${!useEqParam && step.equipment === e ? 'selected' : ''}>${esc(e)}</option>`).join("")}</optgroup>
+                <optgroup label="Equipment (${filteredEqKeys.length})">${filteredEqKeys.map(e => `<option value="${esc(e)}" ${!useEqParam && step.equipment === e ? 'selected' : ''}>${esc(e)}</option>`).join("")}</optgroup>
               </select>
             </div>
             <div class="field"><label>Plug</label>
@@ -665,7 +677,7 @@
                 ? `<input class="mono" value="${esc(step.valueParam)}" onchange="updateStep(${i}, 'valueParam', this.value)" style="width:120px;" />`
                 : renderValueInput(step.value ?? "", tdef, `setStepTypedVal(${i}, 'value', VAL, '${esc(resolvedTagId || "")}')`)}
             </div>
-            ${resolvedTagId ? `<div class="field"><label>Resolved Tag</label><span class="mono" style="color:var(--muted);padding:6px 0;">${esc(resolvedTagId)}</span></div>` : ""}
+            ${resolvedTagId ? `<div class="field"><label>Resolved Tag</label><span class="mono" style="color:var(--muted);padding:6px 0;" title="${esc(tdef?.opcUaRelativePath || '')}">${esc(resolvedTagId)}</span></div>` : ""}
           `;
         } else if (step.op === "setTag" || step.op === "assertTag") {
           const valKey = step.op === "setTag" ? "value" : "expected";
@@ -809,20 +821,29 @@
     }
 
     function defaultStep(op) {
-      if (op === "setPlug") return { op: "setPlug", equipment: "P101", plug: "Direction", value: "Normal" };
+      if (op === "setPlug") {
+        const firstEq = Object.keys(mapping.equipment || {}).sort().find(e => Object.keys(mapping.equipment[e]?.plugs || {}).length > 0) || "";
+        const firstPlug = firstEq ? Object.keys(mapping.equipment[firstEq].plugs)[0] : "";
+        const tid = firstEq && firstPlug ? mapping.equipment[firstEq].plugs[firstPlug] : "";
+        const initVal = tid && tagById[tid] ? tagById[tid].initialValue : "";
+        return { op: "setPlug", equipment: firstEq, plug: firstPlug, value: initVal };
+      }
       if (op === "wait") return { op: "wait", durationMs: 500 };
       if (op === "call") {
         const firstSeq = Object.keys(doc.sequences)[0] || "";
         return { op: "call", sequence: firstSeq, args: {} };
       }
-      if (op === "setTag") return { op: "setTag", tag: tags[0]?.id || "MotorRunning", value: tags[0]?.initialValue ?? false };
+      if (op === "setTag") return { op: "setTag", tag: tags[0]?.id || "", value: tags[0]?.initialValue ?? false };
       if (op === "setTags") return { op: "setTags", values: {} };
-      if (op === "assertTag") return { op: "assertTag", tag: tags[0]?.id || "MotorRunning", expected: tags[0]?.initialValue ?? false };
-      if (op === "waitUntil") return { op: "waitUntil", tag: tags[0]?.id || "MotorRunning", expected: true, timeoutMs: 2000 };
-      if (op === "rampTag") return { op: "rampTag", tag: "MotorSpeed", target: 600, durationMs: 1000, intervalMs: 100 };
+      if (op === "assertTag") return { op: "assertTag", tag: tags[0]?.id || "", expected: tags[0]?.initialValue ?? false };
+      if (op === "waitUntil") return { op: "waitUntil", tag: tags[0]?.id || "", expected: tags[0]?.initialValue ?? true, timeoutMs: 2000 };
+      if (op === "rampTag") {
+        const numTag = tags.find(t => t.dataType === "Double" || t.dataType === "Int32" || t.dataType === "Int64") || tags[0];
+        return { op: "rampTag", tag: numTag?.id || "", target: 1, durationMs: 1000, intervalMs: 100 };
+      }
       if (op === "repeat") return { op: "repeat", count: 2, steps: [] };
       if (op === "setRoute") return { op: "setRoute", routeId: Object.keys(mapping.routes)[0] || "R101" };
-      if (op === "getTag") return { op: "getTag", tag: tags[0]?.id || "MotorSpeed", storeAs: "val" };
+      if (op === "getTag") return { op: "getTag", tag: tags[0]?.id || "", storeAs: "val" };
       return { op: "log", message: "Note" };
     }
 
@@ -842,16 +863,36 @@
       getActiveSteps()[i][k] = parseTypedValue(raw, tagById[tagId]);
       renderEditor();
     }
+    function setStepEquipmentType(i, eqType) {
+      const st = getActiveSteps()[i];
+      st._uiType = eqType;
+      delete st.equipmentParam;
+      const candidates = (eqType && mapping.equipmentTypes?.[eqType])
+        ? mapping.equipmentTypes[eqType].filter(e => Object.keys(mapping.equipment[e]?.plugs || {}).length > 0)
+        : Object.keys(mapping.equipment || {}).sort().filter(e => Object.keys(mapping.equipment[e]?.plugs || {}).length > 0);
+      if (candidates.length) {
+        st.equipment = candidates[0];
+        const firstPlug = Object.keys(mapping.equipment[st.equipment]?.plugs || {})[0];
+        if (firstPlug) st.plug = firstPlug;
+        const tid = mapping.equipment[st.equipment]?.plugs?.[st.plug];
+        if (tid && tagById[tid]) st.value = tagById[tid].initialValue;
+      }
+      renderEditor();
+    }
     function setStepEquipment(i, val) {
       const st = getActiveSteps()[i];
       if (val.startsWith("param:")) {
         delete st.equipment;
+        delete st._uiType;
         st.equipmentParam = val.slice(6);
       } else {
         delete st.equipmentParam;
         st.equipment = val;
+        if (mapping.equipment[val]?.type) st._uiType = mapping.equipment[val].type;
         const firstPlug = Object.keys(mapping.equipment[val]?.plugs || {})[0];
         if (firstPlug) st.plug = firstPlug;
+        const tid = mapping.equipment[val]?.plugs?.[st.plug];
+        if (tid && tagById[tid]) st.value = tagById[tid].initialValue;
       }
       renderEditor();
     }
@@ -887,9 +928,13 @@
       renderEditor();
     }
 
+    function cleanDocJson(obj) {
+      return JSON.stringify(obj, (k, v) => (k.startsWith("_ui") ? undefined : v));
+    }
+
     async function saveDocument() {
       try {
-        await api("/api/scenarios", { method: "PUT", body: JSON.stringify(doc) });
+        await api("/api/scenarios", { method: "PUT", body: cleanDocJson(doc) });
         toast("Saved scenarios JSON file");
       } catch (e) {
         toast("Save failed: " + e.message);
@@ -899,7 +944,7 @@
     async function validateAndPreview() {
       const res = await api("/api/scenarios/validate", {
         method: "POST",
-        body: JSON.stringify({ scenario: activeName, document: doc, publishFocus: true })
+        body: cleanDocJson({ scenario: activeName, document: doc, publishFocus: true })
       });
       const v = res.data;
       lastIssues = v.issues || [];

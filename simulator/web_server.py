@@ -140,12 +140,29 @@ class SimulatorWebServer:
             return
 
         if method == "GET" and path == "/api/tags":
+            grp = (query.get("group") or [None])[0]
+            eq = (query.get("equipment") or [None])[0]
+            search = (query.get("search") or [None])[0]
             await self._send_json(writer, 200, {
-                "tags": self.tag_store.snapshot(),
+                "schemaVersion": self.tag_store.schema_version,
+                "totalTags": len(self.tag_store.list_defs()),
+                "tags": self.tag_store.snapshot(group=grp, equipment=eq, search=search),
                 "focusedScenario": self.engine.focused_scenario,
                 "affectedTags": list(self.engine.affected_tags),
                 "affectedPlugs": list(self.engine.affected_plugs),
             })
+            return
+
+        if method == "GET" and path == "/api/schema":
+            include_unres = (query.get("includeUnresolved") or ["0"])[0] in ("1", "true", "yes")
+            summary = self.tag_store.schema_summary()
+            if include_unres:
+                grp = (query.get("group") or [None])[0]
+                unres = self.tag_store.unresolved_statuses
+                if grp:
+                    unres = [u for u in unres if u.get("equipmentType") == grp]
+                summary["unresolvedStatuses"] = unres
+            await self._send_json(writer, 200, summary)
             return
 
         if method == "GET" and path == "/api/tags/export":
@@ -360,6 +377,10 @@ class SimulatorWebServer:
                 "opcuaEndpoint": self.opc_endpoint,
                 "namespaceUri": self.namespace_uri,
                 "namespaceIndex": int(self.get_namespace_index()),
+                "schemaVersion": self.tag_store.schema_version,
+                "tagCount": len(self.tag_store.list_defs()),
+                "equipmentCount": sum(len(v) for v in self.tag_store.equipment.values()) or len(self.engine.mapping.get("equipment", {})),
+                "unresolvedStatusCount": len(self.tag_store.unresolved_statuses),
                 "engine": self.engine.state_dict(),
             })
             return

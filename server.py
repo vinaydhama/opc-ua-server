@@ -48,7 +48,8 @@ async def run_simulator(config: dict[str, Any], base_dir: Path, *, enable_web: b
     log_dir = resolve_path(base_dir, config.get("log_dir", "logs"))
 
     tag_store = TagStore.from_json_file(tags_path)
-    mapping = load_project_mapping(mapping_path)
+    base_mapping = load_project_mapping(mapping_path) if mapping_path.exists() else {"equipment": {}, "routes": {}}
+    mapping = tag_store.merge_equipment_mapping(base_mapping)
     scenario_doc = load_scenario_file(scenarios_path)
 
     opc_server = OpcUaSimulatorServer(

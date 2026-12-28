@@ -42,6 +42,11 @@ def export_da_proxy_map(
                 "access": tag.access,
                 "unit": tag.unit,
                 "description": tag.description,
+                **({"equipment": tag.equipment} if tag.equipment else {}),
+                **({"property": tag.property_key} if tag.property_key else {}),
+                **({"opcUaRelativePath": tag.opcua_relative_path} if tag.opcua_relative_path else {}),
+                **({"clusterName": tag.cluster_name} if tag.cluster_name else {}),
+                **({"autoSubscription": True} if tag.auto_subscription else {}),
             }
             for tag in store.list_defs()
         ],

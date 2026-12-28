@@ -75,7 +75,7 @@ def export_opcua_client_json(
             {
                 "nodeId": f"ns={namespace_index};s={t.id}",
                 "identifier": t.id,
-                "browseName": t.id.split(".")[-1],
+                "browseName": t.property_key or t.id.split(".")[-1],
                 "displayName": t.id,
                 "group": t.group,
                 "daItemId": t.da_item_id,
@@ -88,6 +88,12 @@ def export_opcua_client_json(
                 "enumValues": list(t.enum_values),
                 "plugs": plug_by_tag.get(t.id, []),
                 "description": t.description,
+                **({"equipment": t.equipment} if t.equipment else {}),
+                **({"property": t.property_key} if t.property_key else {}),
+                **({"opcUaRelativePath": t.opcua_relative_path} if t.opcua_relative_path else {}),
+                **({"clusterName": t.cluster_name} if t.cluster_name else {}),
+                **({"autoSubscription": True} if t.auto_subscription else {}),
+                **({"systemDbId": t.system_db_id} if t.system_db_id else {}),
             }
             for t in selected
         ],
@@ -155,8 +161,9 @@ def export_opcua_nodeset_xml(
     r_td = ET.SubElement(refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "HasTypeDefinition"})
     r_td.text = "FolderType"
 
-    # Group folders
+    # Group & Equipment folders
     created_groups: dict[str, ET.Element] = {}
+    created_equipment: dict[tuple[str, str], tuple[str, ET.Element]] = {}
     for t in selected:
         if t.group not in created_groups:
             gid = f"ns=1;s=Group.{t.group}"
@@ -178,11 +185,35 @@ def export_opcua_nodeset_xml(
             s_ref = ET.SubElement(refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "Organizes"})
             s_ref.text = gid
 
+        parent_id = f"ns=1;s=Group.{t.group}"
+        parent_refs = created_groups[t.group]
+        parent_ref_type = "HasComponent"
+        if t.equipment:
+            eq_key = (t.group, t.equipment)
+            if eq_key not in created_equipment:
+                eq_id = f"ns=1;s=Equipment.{t.group}.{t.equipment}"
+                eq_el = ET.SubElement(
+                    root,
+                    f"{{{UANODESET_NS}}}UAObject",
+                    {"NodeId": eq_id, "BrowseName": f"1:{t.equipment}", "ParentNodeId": parent_id},
+                )
+                eq_dn = ET.SubElement(eq_el, f"{{{UANODESET_NS}}}DisplayName")
+                eq_dn.text = t.equipment
+                eq_refs = ET.SubElement(eq_el, f"{{{UANODESET_NS}}}References")
+                eq_parent = ET.SubElement(eq_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "Organizes", "IsForward": "false"})
+                eq_parent.text = parent_id
+                eq_td = ET.SubElement(eq_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "HasTypeDefinition"})
+                eq_td.text = "FolderType"
+                created_equipment[eq_key] = (eq_id, eq_refs)
+
+                g_eq_fwd = ET.SubElement(created_groups[t.group], f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "Organizes"})
+                g_eq_fwd.text = eq_id
+            parent_id, parent_refs = created_equipment[eq_key]
+
         dt_alias, _ = DATA_TYPE_TO_UA_BUILTIN.get(t.data_type, ("String", "i=12"))
         node_id = f"ns=1;s={t.id}"
-        parent_id = f"ns=1;s=Group.{t.group}"
         access_level = "3" if t.writable else "1"
-        short_name = t.id.split(".")[-1]
+        short_name = t.property_key or t.id.split(".")[-1]
 
         v_el = ET.SubElement(
             root,
@@ -198,19 +229,26 @@ def export_opcua_nodeset_xml(
         )
         v_dn = ET.SubElement(v_el, f"{{{UANODESET_NS}}}DisplayName")
         v_dn.text = t.id
-        desc_parts = [p for p in (t.description, f"DA Item: {t.da_item_id}" if t.da_item_id else "") if p]
+        desc_parts = [
+            p for p in (
+                t.description,
+                f"OPC UA Path: {t.opcua_relative_path}" if t.opcua_relative_path and t.opcua_relative_path not in t.description else "",
+                f"Cluster: {t.cluster_name}" if t.cluster_name and t.cluster_name not in t.description else "",
+                f"DA Item: {t.da_item_id}" if t.da_item_id else "",
+            ) if p
+        ]
         if desc_parts:
             v_desc = ET.SubElement(v_el, f"{{{UANODESET_NS}}}Description")
             v_desc.text = " | ".join(desc_parts)
 
         v_refs = ET.SubElement(v_el, f"{{{UANODESET_NS}}}References")
-        vp = ET.SubElement(v_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "HasComponent", "IsForward": "false"})
+        vp = ET.SubElement(v_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": parent_ref_type, "IsForward": "false"})
         vp.text = parent_id
         vt = ET.SubElement(v_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "HasTypeDefinition"})
         vt.text = "BaseDataVariableType"
 
-        g_fwd = ET.SubElement(created_groups[t.group], f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "HasComponent"})
-        g_fwd.text = node_id
+        p_fwd = ET.SubElement(parent_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": parent_ref_type})
+        p_fwd.text = node_id
 
         val_wrap = ET.SubElement(v_el, f"{{{UANODESET_NS}}}Value")
         cur_val = tag_store.get_value(t.id)

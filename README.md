@@ -25,28 +25,49 @@ A cross-platform Python OPC UA simulator with a **safe JSON scenario engine**, *
 
 ```text
 opc-ua-server/
-├── config.json                     # Endpoint, web host/port, file paths, time scale
+├── config.json                     # Default config (schemaVersion: 2 SGP tags + sgp_scenarios.json)
+├── config.demo.json                # Legacy v1 demo config (demo_tags.json + RS/TR/AT-01/AT-02 scenarios)
 ├── config/
-│   ├── tags.json                   # 63 configurable tags with OPC DA item IDs
-│   └── project_mapping.json        # Equipment/plug mappings & route definitions
+│   ├── tags.json                   # schemaVersion: 2 equipmentTypes/equipment/tags/unresolvedStatuses
+│   ├── demo_tags.json              # schemaVersion: 1 demo tags (63 tags for RS/TR/AT-01/AT-02)
+│   └── project_mapping.json        # Manual equipment/plug overrides & route definitions
 ├── scenarios/
-│   └── default_scenarios.json      # schemaVersion: 1 sequences & 24 scenarios
+│   ├── sgp_scenarios.json          # Sample scenarios targeting SGP equipment plugs
+│   └── default_scenarios.json      # schemaVersion: 1 sequences & 24 demo scenarios
 ├── simulator/
-│   ├── models.py                   # TagDef, ValidationIssue, PreviewStep, LogEntry, strict type checks
-│   ├── tag_store.py                # Thread-safe shared TagStore
+│   ├── models.py                   # TagDef (with v2 metadata), ValidationIssue, PreviewStep, LogEntry
+│   ├── tag_store.py                # Thread-safe shared TagStore (v1 & v2 auto per-equipment plug generation)
 │   ├── da_adapter.py               # OPC UA-to-DA proxy mapping exporter (Part 8 Annex A.4)
+│   ├── opcua_export.py             # OPC UA NodeSet2 XML & client JSON exporter
 │   ├── scenario_validator.py       # Pre-run validator, cycle detection, preview builder
-│   ├── scenario_engine.py          # Safe async executor & JSONL logger
-│   ├── opc_server.py               # asyncua 3.x server with ro/rw enforcement
+│   ├── scenario_engine.py          # Safe async executor, pause/resume, focus publishing & JSONL logger
+│   ├── opc_server.py               # asyncua 3.x server with Equipment hierarchy & ro/rw enforcement
 │   └── web_server.py               # asyncio HTTP REST API & static UI server
 ├── web/
-│   └── index.html                  # No-code step editor, tags, run log, OPC DA map
+│   ├── index.html                  # No-code step editor (with Equipment Type filter for v2 scale)
+│   └── live_tags.html              # Separate Live Tags pop-out window (filtered, row-capped, XML/JSON export)
 ├── server.py                       # Unified entrypoint (OPC UA + Web Editor)
-├── scenario_runner.py              # Standalone CLI runner (--list, --validate, --run)
+├── scenario_runner.py              # Standalone CLI runner (--list, --validate, --run, --pause/--resume/--stop)
 ├── test_client.py                  # OPC UA smoke test client
 └── tests/
-    └── test_acceptance.py          # Automated acceptance test suite (unittest)
+    └── test_acceptance.py          # Automated acceptance test suite (v1 demo + v2 SGP tests)
 ```
+
+## Schema Version 2 (`config/tags.json`)
+
+`TagStore` natively supports both `schemaVersion: 1` (flat `tags[]`) and `schemaVersion: 2` (`SGP_SysDB` / `GHLICSchema` format):
+
+- **Automatic per-equipment plug generation:** For every equipment instance under `equipment.<Type>`, separate plugs (`<Type>.<EquipmentName>.<PropertyKey>`) are automatically created from `equipmentTypes.<Type>.properties`.
+- **Explicit OPC UA paths only:** Only properties with a non-null `opcUaRelativePath` are published as OPC UA tags; properties with `null` paths are recorded in `unresolvedStatuses` without fabricating paths.
+- **`[IDENTIFIER]` substitution:** Placeholders in `opcUaRelativePath` (e.g. `ABS_HT_[IDENTIFIER]...` in `ElectricalSections`) are automatically resolved using the equipment's `name`.
+- **Override precedence:** Explicit entries in `tags[]` override generated defaults (e.g., custom `initialValue`, `access: "rw"`, `daItemId`, `description`). Missing plugs are still synthesized from `equipmentTypes`.
+- **Automatic scenario mapping:** `TagStore.merge_equipment_mapping()` exposes every equipment instance and its plugs directly to `setPlug` scenarios, the validator, and the No-Code Step Editor — no manual duplication needed in `project_mapping.json`.
+- **OPC UA hierarchy:** v2 tags are exposed under `Objects/Simulator/<Type>/<Equipment>/<Property>` with exact `ns=2;s=<Type>.<Equipment>.<Property>` NodeIds and `opcUaRelativePath` / `clusterName` metadata in `Description`.
+- **Scale & APIs:**
+  - `GET /api/schema` — lightweight schema summary (add `?includeUnresolved=1&group=<Type>` for unresolved entries)
+  - `GET /api/tags?group=<Type>&equipment=<Name>&search=<Query>` — filtered live tag snapshot
+  - Drop your full exported 663-equipment `tags.json` into `config/tags.json` to load all 1,618+ plugs immediately.
+  - Run the original v1 demo bench anytime with: `python server.py --config config.demo.json`.
 
 ## Quick Start
 

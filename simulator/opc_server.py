@@ -99,6 +99,7 @@ class OpcUaSimulatorServer:
         )
 
         groups: dict[str, Node] = {}
+        equipment_nodes: dict[tuple[str, str], Node] = {}
         for tdef in self.tag_store.list_defs():
             if tdef.group not in groups:
                 groups[tdef.group] = await root.add_object_with_id(
@@ -106,13 +107,26 @@ class OpcUaSimulatorServer:
                     ua.QualifiedName(tdef.group, self.ns_idx),
                 )
             parent = groups[tdef.group]
-            short_name = tdef.id.split(".")[-1]
+            if tdef.equipment:
+                eq_key = (tdef.group, tdef.equipment)
+                if eq_key not in equipment_nodes:
+                    eq_node_id = f"Equipment.{tdef.group}.{tdef.equipment}"
+                    equipment_nodes[eq_key] = await parent.add_object_with_id(
+                        ua.NodeId(eq_node_id, self.ns_idx),
+                        ua.QualifiedName(tdef.equipment, self.ns_idx),
+                    )
+                parent = equipment_nodes[eq_key]
+            short_name = tdef.property_key or tdef.id.split(".")[-1]
             node = await parent.add_variable_with_id(
                 ua.NodeId(tdef.id, self.ns_idx),
                 ua.QualifiedName(short_name, self.ns_idx),
                 _to_variant(self.tag_store.get_value(tdef.id), tdef.data_type),
             )
             desc = tdef.description
+            if tdef.opcua_relative_path and tdef.opcua_relative_path not in desc:
+                desc = f"{desc} ({tdef.opcua_relative_path})".strip()
+            if tdef.cluster_name and tdef.cluster_name not in desc:
+                desc = f"{desc} [{tdef.cluster_name}]".strip()
             if tdef.unit:
                 desc = f"{desc} [{tdef.unit}]".strip()
             if desc:

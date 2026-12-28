@@ -164,7 +164,8 @@ async def run_local(
     export_fmt: str | None,
 ) -> int:
     store = TagStore.from_json_file(tags_path)
-    mapping = load_project_mapping(mapping_path)
+    base_mapping = load_project_mapping(mapping_path) if mapping_path.exists() else {"equipment": {}, "routes": {}}
+    mapping = store.merge_equipment_mapping(base_mapping)
     doc = load_scenario_file(scenarios_path)
     engine = ScenarioEngine(store, mapping, doc, log_dir=log_dir, time_scale=time_scale)
     val, status = await engine.run_to_completion(scenario, args_dict, reset_first=not no_reset)
@@ -243,7 +244,8 @@ def main() -> None:
                 )
         else:
             store = TagStore.from_json_file(args.tags)
-            mapping = load_project_mapping(args.mapping)
+            base_mapping = load_project_mapping(args.mapping) if args.mapping.exists() else {"equipment": {}, "routes": {}}
+            mapping = store.merge_equipment_mapping(base_mapping)
             doc = load_scenario_file(args.scenarios)
             engine = ScenarioEngine(store, mapping, doc, log_dir=args.log_dir)
             val_obj = engine.validate(args.validate, args_dict, publish_focus=True)

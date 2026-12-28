@@ -8,7 +8,7 @@
   "enable_opc_da_proxy_map": true,
   "tags_file": "config/tags.json",
   "mapping_file": "config/project_mapping.json",
-  "scenarios_file": "scenarios/default_scenarios.json",
+  "scenarios_file": "scenarios/sgp_scenarios.json",
   "log_dir": "logs",
   "time_scale": 1.0
 }

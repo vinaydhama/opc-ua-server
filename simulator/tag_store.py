@@ -20,13 +20,34 @@ class TagStoreError(ValueError):
 class TagStore:
     """Thread-safe single source of truth for all simulated tag definitions and values."""
 
-    def __init__(self, tags: list[TagDef]) -> None:
+    def __init__(
+        self,
+        tags: list[TagDef],
+        *,
+        schema_version: int = 1,
+        description: str = "",
+        sources: dict[str, Any] | None = None,
+        equipment_types: dict[str, Any] | None = None,
+        equipment: dict[str, list[dict[str, Any]]] | None = None,
+        equipment_lists: dict[str, list[str]] | None = None,
+        unresolved_statuses: list[dict[str, Any]] | None = None,
+        generation_notes: list[str] | None = None,
+    ) -> None:
         self._lock = threading.RLock()
         self._defs: dict[str, TagDef] = {}
         self._da_to_id: dict[str, str] = {}
         self._values: dict[str, Any] = {}
         self._timestamps: dict[str, str] = {}
         self._listeners: list[TagChangeListener] = []
+
+        self.schema_version = schema_version
+        self.description = description
+        self.sources: dict[str, Any] = dict(sources or {})
+        self.equipment_types: dict[str, Any] = dict(equipment_types or {})
+        self.equipment: dict[str, list[dict[str, Any]]] = dict(equipment or {})
+        self.equipment_lists: dict[str, list[str]] = dict(equipment_lists or {})
+        self.unresolved_statuses: list[dict[str, Any]] = list(unresolved_statuses or [])
+        self.generation_notes: list[str] = list(generation_notes or [])
 
         now = utc_now_iso()
         for tag in tags:
@@ -54,38 +75,382 @@ class TagStore:
                 description=tag.description,
                 unit=tag.unit,
                 enum_values=tag.enum_values,
+                equipment=tag.equipment,
+                property_key=tag.property_key,
+                opcua_relative_path=tag.opcua_relative_path,
+                cluster_name=tag.cluster_name,
+                auto_subscription=tag.auto_subscription,
+                system_db_id=tag.system_db_id,
+                ghil_symbol=tag.ghil_symbol,
             )
             self._defs[normalized.id] = normalized
             self._da_to_id[da_id] = normalized.id
             self._values[normalized.id] = coerced
             self._timestamps[normalized.id] = now
 
+        if not self.equipment_lists and self.equipment:
+            self.equipment_lists = {
+                eq_type: [str(item.get("name", "")) for item in items if item.get("name")]
+                for eq_type, items in self.equipment.items()
+            }
+
+    @staticmethod
+    def _resolve_relative_path(template: str | None, equipment_name: str) -> str:
+        if not template:
+            return ""
+        return str(template).replace("[IDENTIFIER]", equipment_name)
+
+    @classmethod
+    def _tag_from_entry(
+        cls,
+        entry: dict[str, Any],
+        source_label: str,
+        *,
+        prop_defaults: dict[str, Any] | None = None,
+        eq_meta: dict[str, Any] | None = None,
+    ) -> TagDef:
+        if not isinstance(entry, dict) or "id" not in entry or "dataType" not in entry:
+            raise TagStoreError(f"{source_label}: each tag entry requires 'id' and 'dataType'")
+        enum_raw = entry.get("enumValues") or ()
+        eq_name = str(entry.get("equipment") or (eq_meta or {}).get("name") or "")
+        prop_key = str(entry.get("property") or (prop_defaults or {}).get("key") or "")
+        raw_rel = entry.get("opcUaRelativePath")
+        if raw_rel is None and prop_defaults is not None:
+            raw_rel = prop_defaults.get("opcUaRelativePath")
+        rel_path = cls._resolve_relative_path(raw_rel, eq_name) if eq_name else str(raw_rel or "")
+        cluster = str(entry.get("clusterName") if entry.get("clusterName") is not None else (prop_defaults or {}).get("clusterName") or "")
+        if "autoSubscription" in entry:
+            auto_sub = bool(entry.get("autoSubscription"))
+        else:
+            auto_sub = bool((prop_defaults or {}).get("autoSubscription", False))
+        system_db_id = str(entry.get("systemDbId") or (eq_meta or {}).get("systemDbId") or "")
+        ghil_symbol = str(entry.get("ghilSymbol") or (eq_meta or {}).get("ghilSymbol") or "")
+        return TagDef(
+            id=str(entry["id"]),
+            data_type=str(entry["dataType"]),
+            initial_value=entry.get("initialValue"),
+            access=str(entry.get("access", "ro")).lower(),
+            da_item_id=str(entry.get("daItemId") or entry["id"]),
+            group=str(entry.get("group", "General")),
+            description=str(entry.get("description", "")),
+            unit=str(entry.get("unit", "")),
+            enum_values=tuple(str(v) for v in enum_raw),
+            equipment=eq_name,
+            property_key=prop_key,
+            opcua_relative_path=rel_path,
+            cluster_name=cluster,
+            auto_subscription=auto_sub,
+            system_db_id=system_db_id,
+            ghil_symbol=ghil_symbol,
+        )
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any], *, source_label: str = "tags.json") -> "TagStore":
+        if not isinstance(raw, dict):
+            raise TagStoreError(f"{source_label}: expected top-level JSON object")
+
+        schema_version = int(raw.get("schemaVersion", 1) or 1)
+        if schema_version == 2:
+            return cls._from_schema_v2(raw, source_label=source_label)
+
+        tags_raw = raw.get("tags")
+        if not isinstance(tags_raw, list):
+            raise TagStoreError(f"{source_label}: expected top-level object with 'tags' array")
+        defs = [cls._tag_from_entry(entry, source_label) for entry in tags_raw]
+        return cls(
+            defs,
+            schema_version=schema_version,
+            description=str(raw.get("description", "")),
+            sources=raw.get("sources") if isinstance(raw.get("sources"), dict) else None,
+        )
+
+    @classmethod
+    def _from_schema_v2(cls, raw: dict[str, Any], *, source_label: str) -> "TagStore":
+        eq_types = raw.get("equipmentTypes")
+        equipment = raw.get("equipment")
+        if not isinstance(eq_types, dict) or not isinstance(equipment, dict):
+            raise TagStoreError(
+                f"{source_label}: schemaVersion 2 requires 'equipmentTypes' and 'equipment' objects"
+            )
+
+        tags_raw = raw.get("tags")
+        if tags_raw is None:
+            tags_raw = []
+        if not isinstance(tags_raw, list):
+            raise TagStoreError(f"{source_label}: 'tags' must be an array when provided")
+
+        explicit_by_id: dict[str, dict[str, Any]] = {}
+        for entry in tags_raw:
+            if not isinstance(entry, dict) or "id" not in entry or "dataType" not in entry:
+                raise TagStoreError(f"{source_label}: each tag entry requires 'id' and 'dataType'")
+            explicit_by_id[str(entry["id"])] = entry
+
+        unresolved_raw = raw.get("unresolvedStatuses")
+        unresolved_list: list[dict[str, Any]] = list(unresolved_raw) if isinstance(unresolved_raw, list) else []
+        unresolved_keys: set[tuple[str, str, str]] = {
+            (str(u.get("equipmentType", "")), str(u.get("equipment", "")), str(u.get("property", "")))
+            for u in unresolved_list
+            if isinstance(u, dict)
+        }
+
+        defs: list[TagDef] = []
+        seen_ids: set[str] = set()
+        normalized_equipment: dict[str, list[dict[str, Any]]] = {}
+
+        # Generate separate plugs for every equipment instance based on its equipmentTypes definition.
+        for eq_type, eq_items in equipment.items():
+            if not isinstance(eq_items, list):
+                raise TagStoreError(f"{source_label}: equipment.{eq_type} must be an array")
+            type_def = eq_types.get(eq_type) if isinstance(eq_types.get(eq_type), dict) else {}
+            ghil_symbol = str(type_def.get("ghilSymbol") or eq_type)
+            properties = type_def.get("properties") if isinstance(type_def.get("properties"), list) else []
+
+            out_items: list[dict[str, Any]] = []
+            for item in eq_items:
+                if not isinstance(item, dict) or not item.get("name"):
+                    raise TagStoreError(f"{source_label}: each equipment entry in {eq_type} requires 'name'")
+                eq_name = str(item["name"])
+                system_db_id = str(item.get("systemDbId") or (item.get("attributes") or {}).get("id") or "")
+                eq_meta = {
+                    "name": eq_name,
+                    "systemDbId": system_db_id,
+                    "ghilSymbol": ghil_symbol,
+                }
+                generated_plug_ids: list[str] = []
+
+                for prop in properties:
+                    if not isinstance(prop, dict) or not prop.get("key"):
+                        continue
+                    prop_key = str(prop["key"])
+                    tag_id = f"{eq_type}.{eq_name}.{prop_key}"
+                    raw_rel = prop.get("opcUaRelativePath")
+
+                    if raw_rel is None or str(raw_rel).strip() == "":
+                        # Honor explicit override if caller listed this tag explicitly in tags[].
+                        if tag_id in explicit_by_id:
+                            tdef = cls._tag_from_entry(
+                                explicit_by_id[tag_id],
+                                source_label,
+                                prop_defaults=prop,
+                                eq_meta=eq_meta,
+                            )
+                            defs.append(tdef)
+                            seen_ids.add(tdef.id)
+                            generated_plug_ids.append(tdef.id)
+                        else:
+                            ukey = (eq_type, eq_name, prop_key)
+                            if ukey not in unresolved_keys:
+                                unresolved_keys.add(ukey)
+                                unresolved_list.append({
+                                    "equipmentType": eq_type,
+                                    "equipment": eq_name,
+                                    "property": prop_key,
+                                    "reason": "No explicit OPC UA relative path in GHLICSchema definition",
+                                })
+                        continue
+
+                    if tag_id in explicit_by_id:
+                        tdef = cls._tag_from_entry(
+                            explicit_by_id[tag_id],
+                            source_label,
+                            prop_defaults=prop,
+                            eq_meta=eq_meta,
+                        )
+                    else:
+                        rel_path = cls._resolve_relative_path(str(raw_rel), eq_name)
+                        cluster = str(prop.get("clusterName") or "")
+                        desc = f"{ghil_symbol} {eq_name} - {prop_key} ({rel_path})"
+                        if cluster:
+                            desc = f"{desc} [{cluster}]"
+                        tdef = TagDef(
+                            id=tag_id,
+                            data_type=str(prop.get("dataType", "String")),
+                            initial_value=prop.get("defaultValue"),
+                            access="ro",
+                            da_item_id=tag_id,
+                            group=eq_type,
+                            description=desc,
+                            equipment=eq_name,
+                            property_key=prop_key,
+                            opcua_relative_path=rel_path,
+                            cluster_name=cluster,
+                            auto_subscription=bool(prop.get("autoSubscription", False)),
+                            system_db_id=system_db_id,
+                            ghil_symbol=ghil_symbol,
+                        )
+                    if tdef.id not in seen_ids:
+                        defs.append(tdef)
+                        seen_ids.add(tdef.id)
+                        generated_plug_ids.append(tdef.id)
+
+                item_copy = dict(item)
+                # Preserve explicit order if present, otherwise use generated per-equipment plug IDs.
+                existing_plugs = item.get("plugs")
+                if isinstance(existing_plugs, list) and existing_plugs:
+                    merged_plugs = list(existing_plugs)
+                    for pid in generated_plug_ids:
+                        if pid not in merged_plugs:
+                            merged_plugs.append(pid)
+                    item_copy["plugs"] = merged_plugs
+                else:
+                    item_copy["plugs"] = generated_plug_ids
+                out_items.append(item_copy)
+
+            normalized_equipment[eq_type] = out_items
+
+        # Include any extra standalone tags explicitly declared in tags[] (e.g. hybrid test tags).
+        for entry in tags_raw:
+            tid = str(entry["id"])
+            if tid not in seen_ids:
+                tdef = cls._tag_from_entry(entry, source_label)
+                defs.append(tdef)
+                seen_ids.add(tid)
+
+        eq_lists_raw = raw.get("equipmentLists")
+        eq_lists: dict[str, list[str]] = {}
+        if isinstance(eq_lists_raw, dict):
+            for k, v in eq_lists_raw.items():
+                if isinstance(v, list):
+                    eq_lists[str(k)] = [str(x) for x in v]
+        for eq_type, items in normalized_equipment.items():
+            eq_lists.setdefault(eq_type, [str(it["name"]) for it in items])
+
+        return cls(
+            defs,
+            schema_version=2,
+            description=str(raw.get("description", "")),
+            sources=raw.get("sources") if isinstance(raw.get("sources"), dict) else None,
+            equipment_types=eq_types,
+            equipment=normalized_equipment,
+            equipment_lists=eq_lists,
+            unresolved_statuses=unresolved_list,
+            generation_notes=[str(n) for n in (raw.get("generationNotes") or [])],
+        )
+
     @classmethod
     def from_json_file(cls, path: Path) -> "TagStore":
         with path.open("r", encoding="utf-8") as fh:
             raw = json.load(fh)
-        tags_raw = raw.get("tags") if isinstance(raw, dict) else None
-        if not isinstance(tags_raw, list):
-            raise TagStoreError(f"{path}: expected top-level object with 'tags' array")
-        defs: list[TagDef] = []
-        for entry in tags_raw:
-            if not isinstance(entry, dict) or "id" not in entry or "dataType" not in entry:
-                raise TagStoreError(f"{path}: each tag entry requires 'id' and 'dataType'")
-            enum_raw = entry.get("enumValues") or ()
-            defs.append(
-                TagDef(
-                    id=str(entry["id"]),
-                    data_type=str(entry["dataType"]),
-                    initial_value=entry.get("initialValue"),
-                    access=str(entry.get("access", "ro")).lower(),
-                    da_item_id=str(entry.get("daItemId") or entry["id"]),
-                    group=str(entry.get("group", "General")),
-                    description=str(entry.get("description", "")),
-                    unit=str(entry.get("unit", "")),
-                    enum_values=tuple(str(v) for v in enum_raw),
-                )
-            )
-        return cls(defs)
+        return cls.from_dict(raw, source_label=str(path))
+
+    def schema_summary(self) -> dict[str, Any]:
+        """Lightweight summary of schemaVersion, equipment counts, and plug counts."""
+        with self._lock:
+            counts_by_type: dict[str, dict[str, int]] = {}
+            unresolved_by_type: dict[str, int] = {}
+            for u in self.unresolved_statuses:
+                et = str(u.get("equipmentType", ""))
+                unresolved_by_type[et] = unresolved_by_type.get(et, 0) + 1
+
+            published_by_type: dict[str, int] = {}
+            for tag in self._defs.values():
+                published_by_type[tag.group] = published_by_type.get(tag.group, 0) + 1
+
+            for eq_type, items in self.equipment.items():
+                counts_by_type[eq_type] = {
+                    "equipmentCount": len(items),
+                    "publishedPlugCount": published_by_type.get(eq_type, 0),
+                    "unresolvedStatusCount": unresolved_by_type.get(eq_type, 0),
+                }
+
+            return {
+                "schemaVersion": self.schema_version,
+                "description": self.description,
+                "sources": self.sources,
+                "equipmentCount": sum(len(items) for items in self.equipment.values()),
+                "publishedPlugCount": len(self._defs),
+                "unresolvedStatusCount": len(self.unresolved_statuses),
+                "countsByType": counts_by_type,
+                "generationNotes": self.generation_notes,
+            }
+
+    def build_equipment_mapping(self) -> dict[str, dict[str, Any]]:
+        """Derive logical equipment -> plug -> tagId mapping from loaded v2 equipment & tags."""
+        with self._lock:
+            eq_map: dict[str, dict[str, Any]] = {}
+            if self.equipment:
+                for eq_type, items in self.equipment.items():
+                    type_def = self.equipment_types.get(eq_type) if isinstance(self.equipment_types.get(eq_type), dict) else {}
+                    ghil_symbol = str(type_def.get("ghilSymbol") or eq_type)
+                    for item in items:
+                        eq_name = str(item.get("name") or "")
+                        if not eq_name:
+                            continue
+                        plugs: dict[str, str] = {}
+                        for pid in item.get("plugs") or []:
+                            pid_str = str(pid)
+                            tdef = self._defs.get(pid_str)
+                            if tdef is None:
+                                continue
+                            pkey = tdef.property_key or pid_str.split(".")[-1]
+                            plugs[pkey] = tdef.id
+                        if not plugs:
+                            # Include equipment even with 0 published plugs so UI/validation knows it exists
+                            pass
+                        eq_map[eq_name] = {
+                            "type": eq_type,
+                            "ghilSymbol": ghil_symbol,
+                            "systemDbId": str(item.get("systemDbId") or ""),
+                            "attributes": item.get("attributes") if isinstance(item.get("attributes"), dict) else {},
+                            "plugs": plugs,
+                        }
+            # Ensure any tag with explicit `equipment` & `property_key` is also mapped
+            for tag in self._defs.values():
+                if not tag.equipment:
+                    continue
+                entry = eq_map.setdefault(tag.equipment, {
+                    "type": tag.group,
+                    "ghilSymbol": tag.ghil_symbol or tag.group,
+                    "systemDbId": tag.system_db_id,
+                    "attributes": {},
+                    "plugs": {},
+                })
+                pkey = tag.property_key or tag.id.split(".")[-1]
+                entry["plugs"].setdefault(pkey, tag.id)
+            return eq_map
+
+    def merge_equipment_mapping(self, base_mapping: dict[str, Any]) -> dict[str, Any]:
+        """Return a combined project mapping containing both v2 derived equipment and file overrides/routes."""
+        merged: dict[str, Any] = {
+            "schemaVersion": base_mapping.get("schemaVersion", 1),
+            "projectName": base_mapping.get("projectName", "HMI-TestBench"),
+            "description": base_mapping.get("description", ""),
+            "equipment": {},
+            "routes": dict(base_mapping.get("routes") or {}),
+            "equipmentTypes": {},
+        }
+        derived = self.build_equipment_mapping()
+        merged["equipment"].update(derived)
+
+        # Merge explicit mappings from project_mapping.json ONLY when their referenced tags exist in TagStore
+        # (or when there are no derived v2 tags, keep them so validation reports exact missing tags).
+        file_eq = base_mapping.get("equipment") if isinstance(base_mapping.get("equipment"), dict) else {}
+        with self._lock:
+            for eq_name, eq_info in file_eq.items():
+                if not isinstance(eq_info, dict):
+                    continue
+                plugs = eq_info.get("plugs") if isinstance(eq_info.get("plugs"), dict) else {}
+                if self.schema_version == 2 and derived and plugs:
+                    valid_plugs = {k: v for k, v in plugs.items() if str(v) in self._defs}
+                    if not valid_plugs:
+                        continue
+                    existing = merged["equipment"].get(eq_name)
+                    if existing:
+                        combined_plugs = dict(existing.get("plugs") or {})
+                        combined_plugs.update(valid_plugs)
+                        merged["equipment"][eq_name] = {**existing, **eq_info, "plugs": combined_plugs}
+                    else:
+                        merged["equipment"][eq_name] = {**eq_info, "plugs": valid_plugs}
+                else:
+                    merged["equipment"][eq_name] = eq_info
+
+        # Build sorted equipmentTypes -> [eqNames] index for fast UI filtering
+        by_type: dict[str, list[str]] = {}
+        for eq_name, info in merged["equipment"].items():
+            et = str(info.get("type") or "Other")
+            by_type.setdefault(et, []).append(eq_name)
+        merged["equipmentTypes"] = {k: sorted(v) for k, v in sorted(by_type.items())}
+        return merged
 
     def add_listener(self, listener: TagChangeListener) -> None:
         with self._lock:
@@ -190,11 +555,20 @@ class TagStore:
                 listener(tag, new_val, prev, "reset")
         return changed
 
-    def snapshot(self) -> list[dict[str, Any]]:
-        """Return full serializable tag state including OPC DA mapping metadata."""
+    def snapshot(self, *, group: str | None = None, equipment: str | None = None, search: str | None = None) -> list[dict[str, Any]]:
+        """Return serializable tag state including OPC DA mapping metadata, with optional filters."""
+        q = (search or "").strip().lower()
         with self._lock:
             out: list[dict[str, Any]] = []
             for tag_id, tag in self._defs.items():
+                if group and tag.group != group:
+                    continue
+                if equipment and tag.equipment != equipment:
+                    continue
+                if q:
+                    hay = f"{tag_id} {tag.equipment} {tag.property_key} {tag.opcua_relative_path} {tag.cluster_name} {tag.description}".lower()
+                    if q not in hay:
+                        continue
                 item = tag.to_dict()
                 item["value"] = self._values[tag_id]
                 item["timestamp"] = self._timestamps[tag_id]
@@ -211,6 +585,10 @@ class TagStore:
                     "dataType": tag.data_type,
                     "access": tag.access,
                     "value": self._values[tag.id],
+                    **({"equipment": tag.equipment} if tag.equipment else {}),
+                    **({"property": tag.property_key} if tag.property_key else {}),
+                    **({"opcUaRelativePath": tag.opcua_relative_path} if tag.opcua_relative_path else {}),
+                    **({"clusterName": tag.cluster_name} if tag.cluster_name else {}),
                 }
                 for tag in self._defs.values()
             }

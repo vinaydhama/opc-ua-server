@@ -35,6 +35,14 @@ class TagDef:
     description: str = ""
     unit: str = ""
     enum_values: tuple[str, ...] = ()
+    # schemaVersion 2 metadata (populated for equipment-definition-generated plugs)
+    equipment: str = ""
+    property_key: str = ""
+    opcua_relative_path: str = ""
+    cluster_name: str = ""
+    auto_subscription: bool = False
+    system_db_id: str = ""
+    ghil_symbol: str = ""
 
     @property
     def writable(self) -> bool:
@@ -54,6 +62,20 @@ class TagDef:
             data["unit"] = self.unit
         if self.enum_values:
             data["enumValues"] = list(self.enum_values)
+        if self.equipment:
+            data["equipment"] = self.equipment
+        if self.property_key:
+            data["property"] = self.property_key
+        if self.opcua_relative_path:
+            data["opcUaRelativePath"] = self.opcua_relative_path
+        if self.cluster_name:
+            data["clusterName"] = self.cluster_name
+        if self.auto_subscription:
+            data["autoSubscription"] = True
+        if self.system_db_id:
+            data["systemDbId"] = self.system_db_id
+        if self.ghil_symbol:
+            data["ghilSymbol"] = self.ghil_symbol
         return data
 
 
