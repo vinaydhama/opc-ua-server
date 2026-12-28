@@ -21,6 +21,7 @@ from typing import Any
 
 from simulator.da_adapter import export_da_proxy_map
 from simulator.opc_server import OpcUaSimulatorServer
+from simulator.runtime import SimulatorRuntime, apply_log_level, resolve_path
 from simulator.scenario_engine import ScenarioEngine
 from simulator.scenario_validator import load_scenario_file
 from simulator.tag_store import TagStore, load_project_mapping
@@ -36,16 +37,21 @@ def load_config(path: Path) -> dict[str, Any]:
         return json.load(fh)
 
 
-def resolve_path(base: Path, raw_path: str) -> Path:
-    p = Path(raw_path)
-    return p if p.is_absolute() else (base / p)
-
-
-async def run_simulator(config: dict[str, Any], base_dir: Path, *, enable_web: bool = True) -> None:
+async def run_simulator(
+    config: dict[str, Any],
+    base_dir: Path,
+    *,
+    config_path: Path | None = None,
+    enable_web: bool = True,
+) -> None:
+    cfg_path = config_path or (base_dir / "config.json")
     tags_path = resolve_path(base_dir, config.get("tags_file", "config/tags.json"))
     mapping_path = resolve_path(base_dir, config.get("mapping_file", "config/project_mapping.json"))
-    scenarios_path = resolve_path(base_dir, config.get("scenarios_file", "scenarios/default_scenarios.json"))
+    scenarios_path = resolve_path(base_dir, config.get("scenarios_file", "scenarios/sgp_scenarios.json"))
     log_dir = resolve_path(base_dir, config.get("log_dir", "logs"))
+
+    if config.get("log_level"):
+        apply_log_level(str(config["log_level"]))
 
     tag_store = TagStore.from_json_file(tags_path)
     base_mapping = load_project_mapping(mapping_path) if mapping_path.exists() else {"equipment": {}, "routes": {}}
@@ -69,6 +75,17 @@ async def run_simulator(config: dict[str, Any], base_dir: Path, *, enable_web: b
         time_scale=float(config.get("time_scale", 1.0)),
     )
 
+    runtime = SimulatorRuntime(
+        config=config,
+        config_path=cfg_path,
+        base_dir=base_dir,
+        tag_store=tag_store,
+        mapping=mapping,
+        scenario_doc=scenario_doc,
+        opc_server=opc_server,
+        engine=engine,
+    )
+
     web_server: SimulatorWebServer | None = None
     if enable_web:
         web_host = config.get("web_host", "127.0.0.1")
@@ -82,8 +99,10 @@ async def run_simulator(config: dict[str, Any], base_dir: Path, *, enable_web: b
             scenarios_path=scenarios_path,
             opc_endpoint=config["endpoint"],
             namespace_uri=config.get("namespace_uri", "urn:opcua:hmi-simulator"),
-            get_namespace_index=lambda: opc_server.ns_idx,
+            get_namespace_index=lambda: runtime.opc_server.ns_idx,
+            runtime=runtime,
         )
+        runtime.web_server = web_server
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -93,14 +112,14 @@ async def run_simulator(config: dict[str, Any], base_dir: Path, *, enable_web: b
         except NotImplementedError:
             pass
 
-    await opc_server.start()
+    await runtime.opc_server.start()
     if config.get("enable_opc_da_proxy_map", True):
         da_map_path = log_dir / "opc_da_proxy_map.json"
         export_da_proxy_map(
             tag_store,
             config["endpoint"],
             config.get("namespace_uri", "urn:opcua:hmi-simulator"),
-            opc_server.ns_idx,
+            runtime.opc_server.ns_idx,
             da_map_path,
         )
     if web_server is not None:
@@ -108,9 +127,11 @@ async def run_simulator(config: dict[str, Any], base_dir: Path, *, enable_web: b
 
     LOGGER.info("============================================================")
     LOGGER.info("OPC UA HMI Test Simulator Ready")
-    LOGGER.info("OPC UA Endpoint : %s (ns=%d)", config["endpoint"], opc_server.ns_idx)
+    LOGGER.info("OPC UA Endpoint : %s (ns=%d)", config["endpoint"], runtime.opc_server.ns_idx)
     if web_server is not None:
         LOGGER.info("No-Code Editor  : http://%s:%d", web_server.host, web_server.port)
+        LOGGER.info("Settings Page   : http://%s:%d/settings", web_server.host, web_server.port)
+        LOGGER.info("External API    : POST http://%s:%d/api/external/execute", web_server.host, web_server.port)
     LOGGER.info("Tags Loaded     : %d (%s)", len(tag_store.list_defs()), tags_path.name)
     LOGGER.info("Scenarios       : %d | Sequences: %d", len(scenario_doc.get("scenarios", {})), len(scenario_doc.get("sequences", {})))
     LOGGER.info("============================================================")
@@ -121,7 +142,7 @@ async def run_simulator(config: dict[str, Any], base_dir: Path, *, enable_web: b
         engine.stop()
         if web_server is not None:
             await web_server.stop()
-        await opc_server.stop()
+        await runtime.opc_server.stop()
 
 
 def parse_args() -> argparse.Namespace:
@@ -132,20 +153,22 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--web-port", type=int, default=None, help="Override web editor port")
     parser.add_argument("--no-web", action="store_true", help="Disable the web no-code editor")
     parser.add_argument("--time-scale", type=float, default=None, help="Scenario delay multiplier (e.g. 0.1 = 10x faster)")
-    parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    parser.add_argument("--log-level", default=None, choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    config = load_config(args.config)
+    effective_level = str(args.log_level or config.get("log_level") or "INFO").upper()
     logging.basicConfig(
-        level=getattr(logging, args.log_level),
+        level=getattr(logging, effective_level, logging.INFO),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
-    if args.log_level != "DEBUG":
+    if effective_level != "DEBUG":
         logging.getLogger("asyncua").setLevel(logging.WARNING)
+    config["log_level"] = effective_level
 
-    config = load_config(args.config)
     if args.endpoint:
         config["endpoint"] = args.endpoint
     if args.web_host:
@@ -156,7 +179,14 @@ def main() -> None:
         config["time_scale"] = args.time_scale
 
     try:
-        asyncio.run(run_simulator(config, args.config.parent, enable_web=not args.no_web))
+        asyncio.run(
+            run_simulator(
+                config,
+                args.config.resolve().parent,
+                config_path=args.config.resolve(),
+                enable_web=not args.no_web,
+            )
+        )
     except KeyboardInterrupt:
         pass
 

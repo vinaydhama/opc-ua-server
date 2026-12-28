@@ -6,6 +6,8 @@ import asyncio
 import json
 import logging
 import math
+import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ from .scenario_validator import (
 from .tag_store import TagStore
 
 LOGGER = logging.getLogger("opcua_sim.engine")
+MAX_EXECUTION_HISTORY = 100
 
 
 class ScenarioFailedError(RuntimeError):
@@ -44,6 +47,7 @@ class ScenarioEngine:
 
         self.status: str = "idle"  # idle | running | paused | passed | failed | stopped
         self.active_scenario: str | None = None
+        self.active_execution_id: str | None = None
         self.focused_scenario: str | None = None
         self.affected_tags: list[str] = []
         self.affected_plugs: list[dict[str, Any]] = []
@@ -54,12 +58,25 @@ class ScenarioEngine:
         self._pause_event.set()  # set == running (not paused)
         self._task: asyncio.Task[None] | None = None
         self._log_file: Path | None = None
+        self._executions: dict[str, dict[str, Any]] = {}
+        self._execution_order: list[str] = []
+        self._execution_tasks: dict[str, asyncio.Task[None]] = {}
 
-    def reload(self, mapping: dict[str, Any] | None = None, scenario_doc: dict[str, Any] | None = None) -> None:
+    def reload(
+        self,
+        tag_store: TagStore | None = None,
+        mapping: dict[str, Any] | None = None,
+        scenario_doc: dict[str, Any] | None = None,
+        log_dir: Path | None = None,
+    ) -> None:
+        if tag_store is not None:
+            self.tag_store = tag_store
         if mapping is not None:
             self.mapping = mapping
         if scenario_doc is not None:
             self.scenario_doc = scenario_doc
+        if log_dir is not None:
+            self.log_dir = log_dir
 
     def set_focus(self, scenario_name: str, affected_tags: list[str], affected_plugs: list[dict[str, Any]]) -> None:
         """Publish affected tags/plugs as the active Live Tags focus set."""
@@ -125,6 +142,8 @@ class ScenarioEngine:
             message=message,
         )
         self.logs.append(entry)
+        if self.active_execution_id and self.active_execution_id in self._executions:
+            self._executions[self.active_execution_id]["_logs"].append(entry.to_dict())
         if self._log_file is not None:
             with self._log_file.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(entry.to_dict()) + "\n")
@@ -180,6 +199,7 @@ class ScenarioEngine:
         return {
             "status": self.status,
             "activeScenario": self.active_scenario,
+            "activeExecutionId": self.active_execution_id,
             "focusedScenario": self.focused_scenario,
             "affectedTags": list(self.affected_tags),
             "affectedPlugs": list(self.affected_plugs),
@@ -187,8 +207,121 @@ class ScenarioEngine:
             "lastError": self.last_error,
             "logCount": len(self.logs),
             "logFile": str(self._log_file) if self._log_file else None,
+            "logDir": str(self.log_dir) if self.log_dir else None,
             "timeScale": self.time_scale,
         }
+
+    def _register_execution(
+        self,
+        exec_id: str,
+        scenario_name: str,
+        args: dict[str, Any],
+        validation: ValidationResult,
+        *,
+        status: str,
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        rec: dict[str, Any] = {
+            "executionId": exec_id,
+            "scenario": scenario_name,
+            "args": dict(args),
+            "status": status,
+            "startedAt": utc_now_iso(),
+            "finishedAt": utc_now_iso() if status != "running" else None,
+            "durationMs": 0 if status != "running" else None,
+            "error": error,
+            "logFile": str(self._log_file) if self._log_file else None,
+            "affectedTags": list(validation.affected_tags),
+            "affectedPlugs": list(validation.affected_plugs),
+            "validation": validation.to_dict(),
+            "_startMonotonic": time.monotonic(),
+            "_logs": [],
+        }
+        self._executions[exec_id] = rec
+        self._execution_order.append(exec_id)
+        while len(self._execution_order) > MAX_EXECUTION_HISTORY:
+            old_id = self._execution_order.pop(0)
+            self._executions.pop(old_id, None)
+            self._execution_tasks.pop(old_id, None)
+        return rec
+
+    def _finish_execution(self, exec_id: str, status: str, error: str | None = None) -> None:
+        rec = self._executions.get(exec_id)
+        if rec is None:
+            return
+        rec["status"] = status
+        rec["error"] = error
+        rec["finishedAt"] = utc_now_iso()
+        start_m = rec.get("_startMonotonic")
+        if start_m is not None:
+            rec["durationMs"] = int(round((time.monotonic() - start_m) * 1000))
+        rec["logFile"] = str(self._log_file) if self._log_file else rec.get("logFile")
+
+    @staticmethod
+    def _public_execution(rec: dict[str, Any], *, include_logs: bool = True, include_preview: bool = False) -> dict[str, Any]:
+        out = {
+            "executionId": rec["executionId"],
+            "scenario": rec["scenario"],
+            "args": rec["args"],
+            "status": rec["status"],
+            "startedAt": rec["startedAt"],
+            "finishedAt": rec["finishedAt"],
+            "durationMs": rec["durationMs"],
+            "error": rec["error"],
+            "logFile": rec["logFile"],
+            "affectedTags": rec["affectedTags"],
+            "affectedPlugs": rec["affectedPlugs"],
+        }
+        val = rec.get("validation") or {}
+        if include_preview:
+            out["validation"] = val
+        else:
+            out["validation"] = {
+                "valid": val.get("valid", False),
+                "issueCount": val.get("issueCount", 0),
+                "issues": val.get("issues", []),
+                "totalEstimatedDelayMs": val.get("totalEstimatedDelayMs", 0),
+            }
+        if include_logs:
+            out["logs"] = list(rec.get("_logs") or [])
+        return out
+
+    def get_execution(self, exec_id: str, *, include_logs: bool = True, include_preview: bool = False) -> dict[str, Any] | None:
+        rec = self._executions.get(exec_id)
+        if rec is None:
+            return None
+        return self._public_execution(rec, include_logs=include_logs, include_preview=include_preview)
+
+    def list_executions(self, limit: int = 25) -> list[dict[str, Any]]:
+        ids = list(reversed(self._execution_order[-max(1, limit):]))
+        return [
+            self._public_execution(self._executions[eid], include_logs=False, include_preview=False)
+            for eid in ids
+            if eid in self._executions
+        ]
+
+    async def wait_for_execution(
+        self,
+        exec_id: str,
+        *,
+        timeout_seconds: float = 60.0,
+        stop_on_timeout: bool = False,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Wait for a launched execution to finish. Returns (timed_out, execution_dict)."""
+        task = self._execution_tasks.get(exec_id)
+        timed_out = False
+        if task is not None and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=max(0.1, float(timeout_seconds)))
+            except asyncio.TimeoutError:
+                timed_out = True
+                if stop_on_timeout and self.active_execution_id == exec_id:
+                    self.stop()
+                    try:
+                        await asyncio.wait_for(task, timeout=2.0)
+                    except (asyncio.CancelledError, asyncio.TimeoutError):
+                        pass
+        return timed_out, self.get_execution(exec_id, include_logs=True, include_preview=False)
 
     def clear_logs(self) -> None:
         self.logs.clear()
@@ -269,10 +402,15 @@ class ScenarioEngine:
             except (asyncio.CancelledError, asyncio.TimeoutError):
                 prev_task.cancel()
 
+        exec_id = uuid.uuid4().hex[:12]
         validation = self.validate(scenario_name, args, publish_focus=True)
         if not validation.valid:
             self.status = "failed"
+            self.active_execution_id = exec_id
             self.last_error = validation.issues[0].message if validation.issues else "Validation failed"
+            self._register_execution(
+                exec_id, scenario_name, args or {}, validation, status="failed", error=self.last_error
+            )
             self._record(
                 scenario_name,
                 "validator",
@@ -290,15 +428,19 @@ class ScenarioEngine:
         self._pause_event = asyncio.Event()
         self._pause_event.set()
         self.active_scenario = scenario_name
+        self.active_execution_id = exec_id
         self.last_error = None
         self.status = "running"
         self._open_log_file(scenario_name)
+        self._register_execution(exec_id, scenario_name, args or {}, validation, status="running")
 
         if reset_first:
             self.tag_store.reset_all()
             self._record(scenario_name, "system", None, "reset", "Reset tags to configured initial values", status="reset")
 
-        self._task = asyncio.create_task(self._execute_scenario(scenario_name, args or {}))
+        task = asyncio.create_task(self._execute_scenario(exec_id, scenario_name, args or {}))
+        self._task = task
+        self._execution_tasks[exec_id] = task
         return validation
 
     async def run_to_completion(
@@ -316,7 +458,7 @@ class ScenarioEngine:
         await self._task
         return validation, self.status
 
-    async def _execute_scenario(self, scenario_name: str, args: dict[str, Any]) -> None:
+    async def _execute_scenario(self, exec_id: str, scenario_name: str, args: dict[str, Any]) -> None:
         try:
             self._record(scenario_name, f"scenario:{scenario_name}", None, "start", f"Scenario '{scenario_name}' started", status="info")
             entry = self.scenario_doc["scenarios"][scenario_name]
@@ -324,18 +466,22 @@ class ScenarioEngine:
             await self._run_steps(scenario_name, f"scenario:{scenario_name}", steps, dict(args))
             self.status = "passed"
             self._record(scenario_name, f"scenario:{scenario_name}", None, "complete", f"Scenario '{scenario_name}' passed", status="ok")
+            self._finish_execution(exec_id, "passed")
         except asyncio.CancelledError:
             self.status = "stopped"
             self._record(scenario_name, f"scenario:{scenario_name}", None, "stop", f"Scenario '{scenario_name}' stopped", status="stopped")
+            self._finish_execution(exec_id, "stopped", "Scenario stopped")
         except ScenarioFailedError as exc:
             self.status = "failed"
             self.last_error = str(exc)
             self._record(scenario_name, f"scenario:{scenario_name}", None, "fail", str(exc), status="error")
+            self._finish_execution(exec_id, "failed", str(exc))
         except Exception as exc:
             self.status = "failed"
             self.last_error = str(exc)
             LOGGER.exception("Unexpected error executing scenario %s", scenario_name)
             self._record(scenario_name, f"scenario:{scenario_name}", None, "error", f"Unexpected error: {exc}", status="error")
+            self._finish_execution(exec_id, "failed", str(exc))
 
     async def _run_steps(
         self,

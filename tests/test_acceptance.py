@@ -598,5 +598,210 @@ class TestSchemaV2Support(unittest.IsolatedAsyncioTestCase):
                 await opc.stop()
 
 
+class TestSettingsAndExternalApi(unittest.IsolatedAsyncioTestCase):
+    async def test_settings_imports_restart_and_external_execute_api(self) -> None:
+        from simulator.runtime import SimulatorRuntime, apply_log_level
+
+        with tempfile.TemporaryDirectory() as td:
+            base_dir = Path(td)
+            cfg_path = base_dir / "config.json"
+            tags_path = base_dir / "tags.json"
+            sc_path = base_dir / "scenarios.json"
+            log_dir = base_dir / "logs"
+
+            # Copy initial demo tags & default scenarios into isolated temp workspace
+            tags_path.write_text(V2_TAGS_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+            sc_path.write_text(V2_SCENARIOS_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+
+            opc_port = 48442
+            web_port = 18083
+            endpoint = f"opc.tcp://127.0.0.1:{opc_port}/freeopcua/server/"
+            ns_uri = "urn:opcua:hmi-simulator-settings-test"
+            config = {
+                "endpoint": endpoint,
+                "server_name": "Settings Test Sim",
+                "application_uri": "urn:opcua:settings-test",
+                "namespace_uri": ns_uri,
+                "web_host": "127.0.0.1",
+                "web_port": web_port,
+                "log_level": "INFO",
+                "log_dir": "logs",
+                "tags_file": "tags.json",
+                "mapping_file": "missing_mapping.json",
+                "scenarios_file": "scenarios.json",
+                "time_scale": 0.01,
+                "enable_opc_da_proxy_map": True,
+            }
+            cfg_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+
+            store = TagStore.from_json_file(tags_path)
+            mapping = store.merge_equipment_mapping({"equipment": {}, "routes": {}})
+            sc_doc = load_scenario_file(sc_path)
+            opc = OpcUaSimulatorServer(store, endpoint, config["server_name"], config["application_uri"], ns_uri)
+            await opc.init()
+            engine = ScenarioEngine(store, mapping, sc_doc, log_dir=log_dir, time_scale=0.01)
+            runtime = SimulatorRuntime(
+                config=config,
+                config_path=cfg_path,
+                base_dir=base_dir,
+                tag_store=store,
+                mapping=mapping,
+                scenario_doc=sc_doc,
+                opc_server=opc,
+                engine=engine,
+            )
+            web = SimulatorWebServer(
+                "127.0.0.1", web_port, BASE_DIR / "web", store, engine, sc_path,
+                endpoint, ns_uri, lambda: runtime.opc_server.ns_idx, runtime=runtime,
+            )
+            runtime.web_server = web
+            await opc.start()
+            await web.start()
+
+            try:
+                base = f"http://127.0.0.1:{web_port}"
+
+                # 1. Settings page HTML served
+                def _get_text(url: str) -> tuple[int, str]:
+                    with urllib.request.urlopen(url, timeout=10) as resp:
+                        return resp.status, resp.read().decode("utf-8")
+
+                code, html = await asyncio.to_thread(_get_text, f"{base}/settings")
+                self.assertEqual(code, 200)
+                self.assertIn("OPC UA Server Endpoint", html)
+
+                # 2. Read & update settings (log_level, log_dir, invalid endpoint rejected)
+                code, cur = await asyncio.to_thread(_http_req, f"{base}/api/settings")
+                self.assertEqual(code, 200)
+                self.assertEqual(cur["log_level"], "INFO")
+
+                code, bad = await asyncio.to_thread(
+                    _http_req, f"{base}/api/settings", "PUT", {"endpoint": "http://invalid:4840"}
+                )
+                self.assertEqual(code, 400)
+
+                code, upd = await asyncio.to_thread(
+                    _http_req, f"{base}/api/settings", "PUT",
+                    {"log_level": "WARNING", "log_dir": "custom_logs", "time_scale": 0.02},
+                )
+                self.assertEqual(code, 200)
+                self.assertFalse(upd["restartRequired"])
+                self.assertEqual(upd["settings"]["log_level"], "WARNING")
+                self.assertEqual(upd["settings"]["log_dir"], "custom_logs")
+                persisted = json.loads(cfg_path.read_text(encoding="utf-8"))
+                self.assertEqual(persisted["log_level"], "WARNING")
+                self.assertEqual(persisted["log_dir"], "custom_logs")
+                apply_log_level("INFO")
+
+                # 3. External API discovery + OpenAPI summary
+                code, catalog = await asyncio.to_thread(_http_req, f"{base}/api/external/scenarios")
+                self.assertEqual(code, 200)
+                self.assertGreaterEqual(catalog["scenarioCount"], 4)
+
+                code, spec = await asyncio.to_thread(_http_req, f"{base}/api/external/openapi")
+                self.assertEqual(code, 200)
+                self.assertIn("/api/external/execute", spec["paths"])
+
+                # 4. External execute (sync wait:true) -> HTTP 200 + logs
+                code, exec_res = await asyncio.to_thread(
+                    _http_req, f"{base}/api/external/execute", "POST",
+                    {"scenario": "SGP_MoveTwoPointsNormal", "wait": True, "timeScale": 0.01},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(exec_res["status"], "passed")
+                self.assertTrue(exec_res["executionId"])
+                self.assertGreater(len(exec_res["logs"]), 0)
+                self.assertIsNotNone(exec_res["durationMs"])
+                self.assertIn("custom_logs", exec_res["logFile"])
+
+                # 5. External execute (async wait:false) -> HTTP 202 + pollUrl
+                code, async_res = await asyncio.to_thread(
+                    _http_req, f"{base}/api/external/execute", "POST",
+                    {"scenario": "SGP_SignalAspectCycle", "wait": False, "timeScale": 0.01},
+                )
+                self.assertEqual(code, 202)
+                poll_url = async_res["pollUrl"]
+                for _ in range(30):
+                    await asyncio.sleep(0.05)
+                    pcode, polled = await asyncio.to_thread(_http_req, f"{base}{poll_url}")
+                    self.assertEqual(pcode, 200)
+                    if polled["status"] != "running":
+                        break
+                self.assertEqual(polled["status"], "passed")
+
+                # 6. External execute unknown scenario -> HTTP 400
+                code, bad_exec = await asyncio.to_thread(
+                    _http_req, f"{base}/api/external/execute", "POST",
+                    {"scenario": "DoesNotExist", "wait": True},
+                )
+                self.assertEqual(code, 400)
+                self.assertEqual(bad_exec["status"], "failed")
+
+                # 7. Import Plugs/Tags JSON (v2) with hot OPC UA restart
+                imported_tags_doc = {
+                    "schemaVersion": 2,
+                    "equipmentTypes": {
+                        "Signals": {
+                            "ghilSymbol": "Signal",
+                            "properties": [
+                                {
+                                    "key": "SignalState",
+                                    "dataType": "Int32",
+                                    "defaultValue": 5,
+                                    "opcUaRelativePath": "signalLogicalConsolidatedState.GSC.iEqpState",
+                                    "clusterName": "TrackFMO",
+                                    "autoSubscription": True,
+                                }
+                            ],
+                        }
+                    },
+                    "equipment": {
+                        "Signals": [{"name": "IMPORTED_SIG_1", "systemDbId": "999", "attributes": {"name": "IMPORTED_SIG_1"}}]
+                    },
+                    "tags": [],
+                }
+                code, imp_t = await asyncio.to_thread(
+                    _http_req, f"{base}/api/tags/import", "POST",
+                    {"document": imported_tags_doc, "restartOpc": True},
+                )
+                self.assertEqual(code, 200)
+                self.assertTrue(imp_t["restarted"])
+                self.assertEqual(imp_t["schemaSummary"]["publishedPlugCount"], 1)
+
+                # Verify imported plug is live on the restarted OPC UA server
+                async with Client(url=endpoint) as client:
+                    ns_idx = await client.get_namespace_index(ns_uri)
+                    node = client.get_node(ua.NodeId("Signals.IMPORTED_SIG_1.SignalState", ns_idx))
+                    self.assertEqual(await node.read_value(), 5)
+
+                # 8. Import Scenarios JSON (merge) and execute the newly imported scenario via External API
+                new_sc = {
+                    "schemaVersion": 1,
+                    "sequences": {},
+                    "scenarios": {
+                        "ExternalImportedTest": [
+                            {"op": "setPlug", "equipment": "IMPORTED_SIG_1", "plug": "SignalState", "value": 9},
+                            {"op": "assertTag", "tag": "Signals.IMPORTED_SIG_1.SignalState", "expected": 9},
+                        ]
+                    },
+                }
+                code, imp_s = await asyncio.to_thread(
+                    _http_req, f"{base}/api/scenarios/import", "POST",
+                    {"document": new_sc, "mode": "merge"},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(imp_s["importedScenarioCount"], 1)
+
+                code, run_new = await asyncio.to_thread(
+                    _http_req, f"{base}/api/external/execute", "POST",
+                    {"scenario": "ExternalImportedTest", "wait": True},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(run_new["status"], "passed")
+            finally:
+                await web.stop()
+                await runtime.opc_server.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

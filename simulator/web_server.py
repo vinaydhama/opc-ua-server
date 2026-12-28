@@ -19,18 +19,23 @@ LOGGER = logging.getLogger("opcua_sim.web")
 
 HTTP_REASONS = {
     200: "OK",
+    202: "Accepted",
     204: "No Content",
     400: "Bad Request",
     403: "Forbidden",
     404: "Not Found",
     405: "Method Not Allowed",
+    408: "Request Timeout",
     409: "Conflict",
+    422: "Unprocessable Entity",
     500: "Internal Server Error",
 }
 
+MAX_BODY_BYTES = 25 * 1024 * 1024  # 25 MB for large schemaVersion 2 tags.json uploads
+
 
 class SimulatorWebServer:
-    """Serves the HTML no-code editor and REST API over asyncio streams."""
+    """Serves the HTML no-code editor, settings page, and REST/external execution API over asyncio streams."""
 
     def __init__(
         self,
@@ -43,6 +48,7 @@ class SimulatorWebServer:
         opc_endpoint: str,
         namespace_uri: str,
         get_namespace_index: Any,
+        runtime: Any = None,
     ) -> None:
         self.host = host
         self.port = port
@@ -53,6 +59,7 @@ class SimulatorWebServer:
         self.opc_endpoint = opc_endpoint
         self.namespace_uri = namespace_uri
         self.get_namespace_index = get_namespace_index
+        self.runtime = runtime
         self._server: asyncio.AbstractServer | None = None
 
     async def start(self) -> None:
@@ -90,10 +97,10 @@ class SimulatorWebServer:
             body = b""
             content_len = int(headers.get("content-length", "0") or "0")
             if content_len > 0:
-                if content_len > 5 * 1024 * 1024:
-                    await self._send_json(writer, 400, {"error": "Payload too large"})
+                if content_len > MAX_BODY_BYTES:
+                    await self._send_json(writer, 400, {"error": f"Payload too large (max {MAX_BODY_BYTES // (1024 * 1024)} MB)"})
                     return
-                body = await asyncio.wait_for(reader.readexactly(content_len), timeout=10.0)
+                body = await asyncio.wait_for(reader.readexactly(content_len), timeout=30.0)
 
             parsed = urlsplit(target)
             path = parsed.path
@@ -137,6 +144,14 @@ class SimulatorWebServer:
                 await self._send_json(writer, 404, {"error": "live_tags.html not found"})
                 return
             await self._send_raw(writer, 200, live_file.read_bytes(), "text/html; charset=utf-8")
+            return
+
+        if method == "GET" and path in ("/settings", "/settings.html"):
+            settings_file = self.web_dir / "settings.html"
+            if not settings_file.exists():
+                await self._send_json(writer, 404, {"error": "settings.html not found"})
+                return
+            await self._send_raw(writer, 200, settings_file.read_bytes(), "text/html; charset=utf-8")
             return
 
         if method == "GET" and path == "/api/tags":
@@ -398,6 +413,257 @@ class SimulatorWebServer:
         if method == "POST" and path == "/api/logs/clear":
             self.engine.clear_logs()
             await self._send_json(writer, 200, {"cleared": True})
+            return
+
+        # --- Settings & Import APIs ---
+        if method == "GET" and path == "/api/settings":
+            if self.runtime is not None:
+                await self._send_json(writer, 200, self.runtime.get_settings())
+                return
+            await self._send_json(writer, 200, {
+                "endpoint": self.opc_endpoint,
+                "namespace_uri": self.namespace_uri,
+                "log_level": "INFO",
+                "log_dir": str(self.engine.log_dir) if self.engine.log_dir else "logs",
+                "scenarios_file": str(self.scenarios_path),
+                "time_scale": self.engine.time_scale,
+                "validLogLevels": ["DEBUG", "INFO", "WARNING", "ERROR"],
+                "tagCount": len(self.tag_store.list_defs()),
+                "schemaVersion": self.tag_store.schema_version,
+                "scenarioCount": len(self.engine.scenario_doc.get("scenarios", {})),
+                "sequenceCount": len(self.engine.scenario_doc.get("sequences", {})),
+            })
+            return
+
+        if method == "PUT" and path == "/api/settings":
+            if self.runtime is None:
+                await self._send_json(writer, 400, {"error": "Runtime settings controller not available"})
+                return
+            payload = self._parse_json(body)
+            if not isinstance(payload, dict):
+                await self._send_json(writer, 400, {"error": "Expected JSON object"})
+                return
+            apply_restart = bool(payload.pop("applyRestart", False))
+            updates = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
+            try:
+                res = await self.runtime.update_settings(updates, apply_restart=apply_restart)
+            except (ValueError, OSError) as exc:
+                await self._send_json(writer, 400, {"error": str(exc)})
+                return
+            await self._send_json(writer, 200, res)
+            return
+
+        if method == "POST" and path == "/api/server/restart":
+            if self.runtime is None:
+                await self._send_json(writer, 400, {"error": "Runtime restart controller not available"})
+                return
+            try:
+                res = await self.runtime.restart_opc_server()
+            except Exception as exc:
+                LOGGER.exception("OPC UA server restart failed")
+                await self._send_json(writer, 500, {"error": str(exc)})
+                return
+            await self._send_json(writer, 200, res)
+            return
+
+        if method == "POST" and path == "/api/tags/import":
+            payload = self._parse_json(body)
+            if not isinstance(payload, dict):
+                await self._send_json(writer, 400, {"error": "Expected JSON object"})
+                return
+            raw_doc = payload.get("document") if isinstance(payload.get("document"), dict) else payload
+            target_path = payload.get("path") if "document" in payload else None
+            restart_opc = bool(payload.get("restartOpc", True)) if "document" in payload else True
+            if self.runtime is None:
+                await self._send_json(writer, 400, {"error": "Runtime import controller not available"})
+                return
+            try:
+                res = await self.runtime.import_tags_json(
+                    raw_doc,
+                    target_path=str(target_path) if target_path else None,
+                    restart_opc=restart_opc,
+                )
+            except (ValueError, OSError) as exc:
+                await self._send_json(writer, 400, {"error": str(exc)})
+                return
+            await self._send_json(writer, 200, res)
+            return
+
+        if method == "POST" and path == "/api/scenarios/import":
+            payload = self._parse_json(body)
+            if not isinstance(payload, dict):
+                await self._send_json(writer, 400, {"error": "Expected JSON object"})
+                return
+            if isinstance(payload.get("document"), dict):
+                raw_doc = payload["document"]
+                mode = str(payload.get("mode") or "replace")
+                target_path = payload.get("path")
+            else:
+                raw_doc = payload
+                mode = (query.get("mode") or ["replace"])[0]
+                target_path = (query.get("path") or [None])[0]
+            try:
+                if self.runtime is not None:
+                    res = self.runtime.import_scenarios_json(
+                        raw_doc,
+                        mode=mode,
+                        target_path=str(target_path) if target_path else None,
+                    )
+                else:
+                    if raw_doc.get("schemaVersion") != 1:
+                        raise ValueError("schemaVersion must be 1")
+                    if not isinstance(raw_doc.get("sequences"), dict) or not isinstance(raw_doc.get("scenarios"), dict):
+                        raise ValueError("Expected 'sequences' and 'scenarios' objects")
+                    mode_norm = mode.lower()
+                    if mode_norm == "merge":
+                        doc_to_save = {
+                            **self.engine.scenario_doc,
+                            "schemaVersion": 1,
+                            "sequences": {**(self.engine.scenario_doc.get("sequences") or {}), **raw_doc["sequences"]},
+                            "scenarios": {**(self.engine.scenario_doc.get("scenarios") or {}), **raw_doc["scenarios"]},
+                        }
+                    elif mode_norm == "replace":
+                        doc_to_save = {**raw_doc, "schemaVersion": 1}
+                    else:
+                        raise ValueError(f"Unsupported mode {mode!r} (use 'replace' or 'merge')")
+                    save_scenario_file(self.scenarios_path, doc_to_save)
+                    self.engine.reload(scenario_doc=doc_to_save)
+                    res = {
+                        "imported": True,
+                        "mode": mode_norm,
+                        "path": str(self.scenarios_path),
+                        "importedScenarioCount": len(raw_doc["scenarios"]),
+                        "importedSequenceCount": len(raw_doc["sequences"]),
+                        "totalScenarioCount": len(doc_to_save["scenarios"]),
+                        "totalSequenceCount": len(doc_to_save["sequences"]),
+                    }
+            except (ValueError, OSError) as exc:
+                await self._send_json(writer, 400, {"error": str(exc)})
+                return
+            await self._send_json(writer, 200, res)
+            return
+
+        # --- External Software Execution API ---
+        if method == "GET" and path == "/api/external/scenarios":
+            from .scenario_validator import extract_scenario_steps
+            items = []
+            for sc_name in sorted((self.engine.scenario_doc.get("scenarios") or {}).keys()):
+                entry = self.engine.scenario_doc["scenarios"][sc_name]
+                steps, params = extract_scenario_steps(entry)
+                val = self.engine.validate(sc_name, publish_focus=False) if not params else None
+                items.append({
+                    "name": sc_name,
+                    "parameters": params,
+                    "stepCount": len(steps),
+                    "valid": val.valid if val is not None else None,
+                    "estimatedDelayMs": val.total_estimated_delay_ms if val is not None else None,
+                    "affectedTags": val.affected_tags if val is not None else [],
+                })
+            await self._send_json(writer, 200, {
+                "scenarioCount": len(items),
+                "sequenceCount": len(self.engine.scenario_doc.get("sequences") or {}),
+                "sequences": sorted((self.engine.scenario_doc.get("sequences") or {}).keys()),
+                "scenarios": items,
+            })
+            return
+
+        if method == "POST" and path in ("/api/external/execute", "/api/scenarios/execute"):
+            payload = self._parse_json(body)
+            if not isinstance(payload, dict) or not payload.get("scenario"):
+                await self._send_json(writer, 400, {"error": "Required field: scenario"})
+                return
+            scenario_name = str(payload["scenario"])
+            args = payload.get("args") if isinstance(payload.get("args"), dict) else {}
+            wait = bool(payload.get("wait", True))
+            timeout_seconds = float(payload.get("timeoutSeconds", 60.0))
+            stop_on_timeout = bool(payload.get("stopOnTimeout", False))
+            reset_first = bool(payload.get("resetFirst", True))
+            restart_if_running = bool(payload.get("restartIfRunning", True))
+            time_scale = float(payload["timeScale"]) if payload.get("timeScale") is not None else None
+
+            try:
+                val = await self.engine.start(
+                    scenario_name,
+                    args,
+                    reset_first=reset_first,
+                    time_scale=time_scale,
+                    restart_if_running=restart_if_running,
+                )
+            except RuntimeError as exc:
+                await self._send_json(writer, 409, {"error": str(exc)})
+                return
+
+            exec_id = self.engine.active_execution_id or ""
+            if not val.valid:
+                exec_rec = self.engine.get_execution(exec_id, include_logs=True, include_preview=False) or {}
+                await self._send_json(writer, 400, {
+                    **exec_rec,
+                    "error": self.engine.last_error or "Validation failed",
+                })
+                return
+
+            if not wait:
+                exec_rec = self.engine.get_execution(exec_id, include_logs=False, include_preview=False) or {}
+                await self._send_json(writer, 202, {
+                    **exec_rec,
+                    "pollUrl": f"/api/external/executions/{exec_id}",
+                })
+                return
+
+            timed_out, exec_rec = await self.engine.wait_for_execution(
+                exec_id,
+                timeout_seconds=timeout_seconds,
+                stop_on_timeout=stop_on_timeout,
+            )
+            exec_rec = exec_rec or {"executionId": exec_id, "scenario": scenario_name, "status": self.engine.status}
+            if timed_out:
+                await self._send_json(writer, 408, {
+                    **exec_rec,
+                    "status": "timeout",
+                    "error": f"Execution timed out after {timeout_seconds}s",
+                    "pollUrl": f"/api/external/executions/{exec_id}",
+                })
+                return
+            http_code = 200 if exec_rec.get("status") == "passed" else 422
+            await self._send_json(writer, http_code, exec_rec)
+            return
+
+        if method == "GET" and path == "/api/external/executions":
+            limit = int((query.get("limit") or ["25"])[0] or "25")
+            await self._send_json(writer, 200, {
+                "executions": self.engine.list_executions(limit=limit),
+            })
+            return
+
+        if method == "GET" and path.startswith("/api/external/executions/"):
+            exec_id = path.split("/api/external/executions/", 1)[1].strip("/")
+            include_logs = (query.get("includeLogs") or ["1"])[0] not in ("0", "false", "no")
+            rec = self.engine.get_execution(exec_id, include_logs=include_logs, include_preview=False)
+            if rec is None:
+                await self._send_json(writer, 404, {"error": f"Unknown executionId: {exec_id!r}"})
+                return
+            await self._send_json(writer, 200, rec)
+            return
+
+        if method == "GET" and path == "/api/external/openapi":
+            await self._send_json(writer, 200, {
+                "openapi": "3.0.3",
+                "info": {
+                    "title": "OPC UA HMI Simulator — External Control API",
+                    "version": "1.0.0",
+                },
+                "servers": [{"url": f"http://{self.host}:{self.port}"}],
+                "paths": {
+                    "/api/external/scenarios": {"get": {"summary": "List available scenarios, parameters, and affected tags"}},
+                    "/api/external/execute": {"post": {"summary": "Execute a scenario synchronously (wait:true) or asynchronously (wait:false)"}},
+                    "/api/external/executions": {"get": {"summary": "List recent scenario executions"}},
+                    "/api/external/executions/{executionId}": {"get": {"summary": "Get status and run logs for a specific execution"}},
+                    "/api/settings": {"get": {"summary": "Read simulator settings"}, "put": {"summary": "Update simulator settings"}},
+                    "/api/tags/import": {"post": {"summary": "Validate and import Plugs/Tags JSON (v1 or v2)"}},
+                    "/api/scenarios/import": {"post": {"summary": "Validate and import Scenarios JSON (replace or merge)"}},
+                    "/api/server/restart": {"post": {"summary": "Hot-restart the OPC UA server with latest settings and tags"}},
+                },
+            })
             return
 
         await self._send_json(writer, 404, {"error": f"Unknown endpoint: {method} {path}"})

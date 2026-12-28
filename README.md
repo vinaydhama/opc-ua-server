@@ -96,6 +96,13 @@ python server.py
 - **OPC UA Endpoint:** `opc.tcp://0.0.0.0:4840/freeopcua/server/` (namespace `urn:opcua:hmi-simulator`, security `None`, anonymous)
 - **No-Code Step Editor:** `http://127.0.0.1:8080`
 - **Live Tags Window (separate pop-out):** `http://127.0.0.1:8080/live-tags` (auto-focuses on affected plugs/tags published by the active scenario, highlights value changes, and exports focused or all tags)
+- **Settings & External API Page:** `http://127.0.0.1:8080/settings` (configure OPC UA endpoint, log level, log path, plugs/tags JSON path, mapping/scenarios paths, import Plugs JSON & Scenario JSON with `merge`/`replace`, hot-restart OPC UA server, and test the External Execution API live)
+- **External Software Scenario Execution API:**
+  - `GET /api/external/scenarios` — discover available scenarios, declared parameters, step counts, and affected tags
+  - `POST /api/external/execute` (alias: `POST /api/scenarios/execute`) — execute a scenario synchronously (`"wait": true`, returns HTTP `200`/`422` with `executionId`, `status`, `durationMs`, `error`, and run-scoped `logs`) or asynchronously (`"wait": false`, returns HTTP `202` with `pollUrl`)
+  - `GET /api/external/executions` & `GET /api/external/executions/{id}` — list or poll scenario execution status and run logs
+  - `GET /api/external/openapi` — concise OpenAPI endpoint summary
+  - `GET/PUT /api/settings`, `POST /api/tags/import`, `POST /api/scenarios/import`, `POST /api/server/restart`
 - **OPC UA Mapping / Export APIs:**
   - `GET /api/scenarios/affected` — published affected plugs & tags for the focused scenario
   - `GET /api/tags/export?format=xml&scope=focused` — standard OPC UA NodeSet2 XML for OPC UA client applications (`format=xml|json`, `scope=focused|all`)

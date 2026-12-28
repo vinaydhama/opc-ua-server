@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Settings &amp; External API — OPC UA HMI Simulator</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --surface: #171e26;
+      --surface-2: #1f2933;
+      --border: #2d3b4a;
+      --text: #e6edf3;
+      --muted: #8b9bb0;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --green: #10b981;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--border);
+      gap: 12px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .badge {
+      padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      text-transform: uppercase; letter-spacing: .04em; background: #263241; color: var(--muted);
+    }
+    .badge.ok { background: rgba(16,185,129,.18); color: #6ee7b7; }
+    .badge.warn { background: rgba(245,158,11,.18); color: #fcd34d; }
+    .badge.err { background: rgba(239,68,68,.18); color: #fca5a5; }
+    main { max-width: 1180px; margin: 0 auto; padding: 18px 20px 40px; display: grid; gap: 16px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 8px; padding: 16px 18px;
+    }
+    .card h2 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+    .card p.desc { margin: 0 0 14px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 680px) { .form-grid { grid-template-columns: 1fr; } }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field.full { grid-column: 1 / -1; }
+    .field label { font-size: 11px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+    input, select, textarea {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 5px; padding: 7px 10px; font-size: 12.5px; font-family: inherit;
+    }
+    input.mono, select.mono, textarea.mono { font-family: var(--mono); }
+    textarea { min-height: 92px; resize: vertical; }
+    input[type="file"] { padding: 6px; cursor: pointer; }
+    .check-row { display: flex; align-items: center; gap: 8px; padding-top: 20px; font-size: 12.5px; }
+    .check-row input { width: 16px; height: 16px; }
+    .btn {
+      padding: 7px 13px; border-radius: 5px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--text); cursor: pointer; font-size: 12px; font-weight: 500;
+      text-decoration: none; display: inline-flex; align-items: center; gap: 6px;
+    }
+    .btn:hover { background: #293645; }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn.primary:hover { background: var(--accent-hover); }
+    .btn.success { background: var(--green); border-color: var(--green); color: #052e20; font-weight: 600; }
+    .btn.warn { background: var(--amber); border-color: var(--amber); color: #1c1303; font-weight: 600; }
+    .btn.sm { padding: 4px 9px; font-size: 11px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 14px; }
+    .status-box {
+      margin-top: 12px; padding: 9px 12px; border-radius: 6px; font-size: 12px;
+      background: var(--surface-2); border: 1px solid var(--border); display: none; white-space: pre-wrap;
+    }
+    .status-box.ok { display: block; border-color: rgba(16,185,129,.5); background: rgba(16,185,129,.09); color: #a7f3d0; }
+    .status-box.err { display: block; border-color: rgba(239,68,68,.5); background: rgba(239,68,68,.09); color: #fecaca; }
+    .status-box.warn { display: block; border-color: rgba(245,158,11,.5); background: rgba(245,158,11,.09); color: #fde68a; }
+    pre.code {
+      background: #0b0f14; border: 1px solid var(--border); border-radius: 6px;
+      padding: 10px 12px; font-family: var(--mono); font-size: 11.5px; color: #dbeafe;
+      overflow-x: auto; margin: 8px 0 0; line-height: 1.45;
+    }
+    .endpoint-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
+    .endpoint-table th, .endpoint-table td {
+      padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top;
+    }
+    .endpoint-table th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+    .method {
+      font-family: var(--mono); font-size: 10.5px; font-weight: 700;
+      padding: 2px 6px; border-radius: 4px; display: inline-block;
+    }
+    .m-get { background: rgba(59,130,246,.2); color: #93c5fd; }
+    .m-post { background: rgba(16,185,129,.2); color: #6ee7b7; }
+    .m-put { background: rgba(245,158,11,.2); color: #fcd34d; }
+    .toast {
+      position: fixed; bottom: 18px; right: 18px; background: #1e293b; border: 1px solid var(--accent);
+      color: var(--text); padding: 9px 14px; border-radius: 6px; font-size: 12px; display: none; z-index: 100;
+    }
+    .muted { color: var(--muted); font-size: 11.5px; }
+    .kpi-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+    .kpi {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+      padding: 8px 12px; font-size: 12px; font-family: var(--mono);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Settings &amp; External API</h1>
+      <span id="restartBadge" class="badge ok">Synced</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <a class="btn" href="/">← Step Editor</a>
+      <a class="btn" href="/live-tags" target="opc_live_tags">↗ Live Tags</a>
+    </div>
+  </header>
+
+  <main>
+    <!-- 1. SERVER & LOGGING SETTINGS -->
+    <section class="card">
+      <h2>Server, Logging &amp; File Configuration</h2>
+      <p class="desc">
+        Changes are saved atomically to <code id="cfgFileLabel">config.json</code>. Log level, log path, and time scale apply immediately.
+        Changes to the OPC UA endpoint, namespace URI, or plugs/tags JSON path take effect after restarting the OPC UA server.
+      </p>
+      <div class="kpi-row" id="summaryKpis"></div>
+
+      <div class="form-grid" style="margin-top:14px;">
+        <div class="field full">
+          <label>OPC UA Server Endpoint</label>
+          <input id="endpoint" class="mono" placeholder="opc.tcp://0.0.0.0:4840/freeopcua/server/" />
+        </div>
+        <div class="field">
+          <label>Server Name</label>
+          <input id="server_name" />
+        </div>
+        <div class="field">
+          <label>Namespace URI</label>
+          <input id="namespace_uri" class="mono" />
+        </div>
+        <div class="field">
+          <label>Log Level</label>
+          <select id="log_level" class="mono">
+            <option value="DEBUG">DEBUG</option>
+            <option value="INFO">INFO</option>
+            <option value="WARNING">WARNING</option>
+            <option value="ERROR">ERROR</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Log Path (Directory)</label>
+          <input id="log_dir" class="mono" placeholder="logs" />
+        </div>
+        <div class="field">
+          <label>Plugs / Tags JSON Path</label>
+          <input id="tags_file" class="mono" placeholder="config/tags.json" />
+        </div>
+        <div class="field">
+          <label>Project Mapping JSON Path</label>
+          <input id="mapping_file" class="mono" placeholder="config/project_mapping.json" />
+        </div>
+        <div class="field">
+          <label>Active Scenarios JSON Path</label>
+          <input id="scenarios_file" class="mono" placeholder="scenarios/sgp_scenarios.json" />
+        </div>
+        <div class="field">
+          <label>Default Time Scale (e.g. 1.0 = real-time, 0.1 = 10× faster)</label>
+          <input id="time_scale" type="number" step="0.05" min="0.01" class="mono" />
+        </div>
+        <div class="check-row">
+          <input id="enable_opc_da_proxy_map" type="checkbox" />
+          <label for="enable_opc_da_proxy_map" style="text-transform:none;letter-spacing:0;color:var(--text);font-weight:400;">
+            Export OPC DA Proxy Map JSON (<span class="mono">opc_da_proxy_map.json</span>) on server start/restart
+          </label>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button class="btn primary" onclick="saveSettings(false)">Save Settings</button>
+        <button class="btn success" onclick="saveSettings(true)">Save &amp; Restart OPC UA Server</button>
+        <button class="btn warn" onclick="restartServer()">Restart OPC UA Server Only</button>
+        <button class="btn" onclick="loadSettings()">Reload from Disk</button>
+      </div>
+      <div id="settingsStatus" class="status-box"></div>
+    </section>
+
+    <!-- 2. PLUGS & SCENARIO JSON IMPORTS -->
+    <div class="grid-2">
+      <section class="card">
+        <h2>Import Plugs / Tags JSON</h2>
+        <p class="desc">
+          Upload a <code>schemaVersion: 2</code> (SGP_SysDB/GHLICSchema) or <code>schemaVersion: 1</code> tags file (up to 25 MB).
+          Validated before saving atomically to the configured Plugs JSON path and hot-restarting the OPC UA server.
+        </p>
+        <div class="field">
+          <label>Select Plugs / Tags JSON File</label>
+          <input id="tagsFileInput" type="file" accept=".json,application/json" onchange="previewUpload('tags')" />
+        </div>
+        <div class="field" style="margin-top:10px;">
+          <label>Or Paste JSON Directly</label>
+          <textarea id="tagsJsonPaste" class="mono" placeholder='{"schemaVersion": 2, "equipmentTypes": {}, "equipment": {}, "tags": []}'></textarea>
+        </div>
+        <div class="check-row" style="padding-top:10px;">
+          <input id="tagsRestartCheck" type="checkbox" checked />
+          <label for="tagsRestartCheck" style="text-transform:none;letter-spacing:0;color:var(--text);font-weight:400;">
+            Restart OPC UA server immediately after import
+          </label>
+        </div>
+        <div class="actions">
+          <button class="btn primary" onclick="importTags()">Validate &amp; Import Plugs JSON</button>
+        </div>
+        <div id="tagsImportStatus" class="status-box"></div>
+      </section>
+
+      <section class="card">
+        <h2>Import Scenario JSON</h2>
+        <p class="desc">
+          Upload a <code>schemaVersion: 1</code> scenario file containing <code>sequences</code> and <code>scenarios</code>.
+          Choose <strong>Merge</strong> to add/update entries alongside existing ones, or <strong>Replace</strong> to overwrite the active file.
+        </p>
+        <div class="field">
+          <label>Select Scenario JSON File</label>
+          <input id="scenarioFileInput" type="file" accept=".json,application/json" onchange="previewUpload('scenarios')" />
+        </div>
+        <div class="field" style="margin-top:10px;">
+          <label>Import Mode</label>
+          <select id="scenarioImportMode">
+            <option value="merge">Merge (keep existing scenarios &amp; sequences, add/override imported)</option>
+            <option value="replace">Replace (overwrite active scenarios JSON file)</option>
+          </select>
+        </div>
+        <div class="field" style="margin-top:10px;">
+          <label>Or Paste JSON Directly</label>
+          <textarea id="scenarioJsonPaste" class="mono" placeholder='{"schemaVersion": 1, "sequences": {}, "scenarios": {}}'></textarea>
+        </div>
+        <div class="actions">
+          <button class="btn primary" onclick="importScenarios()">Validate &amp; Import Scenarios JSON</button>
+        </div>
+        <div id="scenarioImportStatus" class="status-box"></div>
+      </section>
+    </div>
+
+    <!-- 3. EXTERNAL SOFTWARE EXECUTION API -->
+    <section class="card">
+      <h2>External Software Scenario Execution API</h2>
+      <p class="desc">
+        Call scenarios directly from external test runners, CI pipelines, C#, Python, LabVIEW, or HMI automation scripts over HTTP JSON.
+        Use <code>"wait": true</code> for synchronous pass/fail results, or <code>"wait": false</code> to receive HTTP <code>202</code> with a polling URL.
+      </p>
+
+      <table class="endpoint-table">
+        <thead>
+          <tr><th>Method</th><th>Endpoint</th><th>Purpose</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><span class="method m-get">GET</span></td><td class="mono">/api/external/scenarios</td><td>List available scenarios, parameters, step counts, and affected tags</td></tr>
+          <tr><td><span class="method m-post">POST</span></td><td class="mono">/api/external/execute</td><td>Execute a scenario (<code>wait</code>, <code>timeoutSeconds</code>, <code>resetFirst</code>, <code>timeScale</code>, <code>args</code>)</td></tr>
+          <tr><td><span class="method m-get">GET</span></td><td class="mono">/api/external/executions</td><td>List recent execution records and outcomes</td></tr>
+          <tr><td><span class="method m-get">GET</span></td><td class="mono">/api/external/executions/{id}</td><td>Poll execution status and retrieve run-scoped logs</td></tr>
+          <tr><td><span class="method m-get">GET</span></td><td class="mono">/api/external/openapi</td><td>Machine-readable OpenAPI endpoint summary</td></tr>
+          <tr><td><span class="method m-put">PUT</span></td><td class="mono">/api/settings</td><td>Update server endpoint, log level, log path, and file paths</td></tr>
+          <tr><td><span class="method m-post">POST</span></td><td class="mono">/api/tags/import</td><td>Validate and import Plugs/Tags JSON (v1 or v2)</td></tr>
+          <tr><td><span class="method m-post">POST</span></td><td class="mono">/api/scenarios/import</td><td>Validate and import Scenarios JSON (<code>merge</code> or <code>replace</code>)</td></tr>
+        </tbody>
+      </table>
+
+      <div class="grid-2" style="margin-top:16px;">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:12px;">Live API Test Caller</strong>
+            <span class="muted">Calls <code>POST /api/external/execute</code></span>
+          </div>
+          <div class="form-grid" style="margin-top:8px;">
+            <div class="field full">
+              <label>Scenario</label>
+              <select id="apiScenarioSelect" class="mono"></select>
+            </div>
+            <div class="field">
+              <label>Time Scale</label>
+              <input id="apiTimeScale" type="number" step="0.1" min="0.01" value="0.1" class="mono" />
+            </div>
+            <div class="field">
+              <label>Timeout (seconds)</label>
+              <input id="apiTimeout" type="number" min="1" value="30" class="mono" />
+            </div>
+            <div class="check-row" style="padding-top:4px;">
+              <input id="apiWaitCheck" type="checkbox" checked />
+              <label for="apiWaitCheck" style="text-transform:none;letter-spacing:0;color:var(--text);font-weight:400;">Wait for completion (<code>wait: true</code>)</label>
+            </div>
+            <div class="check-row" style="padding-top:4px;">
+              <input id="apiResetCheck" type="checkbox" checked />
+              <label for="apiResetCheck" style="text-transform:none;letter-spacing:0;color:var(--text);font-weight:400;">Reset tags first</label>
+            </div>
+          </div>
+          <div class="actions">
+            <button class="btn success" onclick="testExternalExecute()">▶ Run via External API</button>
+            <button class="btn" onclick="loadExternalScenarios()">↻ Refresh List</button>
+          </div>
+          <pre id="apiResponseBox" class="code" style="max-height:220px;overflow:auto;">Click "Run via External API" to inspect the JSON response.</pre>
+        </div>
+
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:12px;">Quick Integration Examples</strong>
+            <div style="display:flex;gap:4px;">
+              <button class="btn sm" onclick="copySnippet('curlSnippet')">Copy curl</button>
+              <button class="btn sm" onclick="copySnippet('pySnippet')">Copy Python</button>
+            </div>
+          </div>
+          <pre id="curlSnippet" class="code"></pre>
+          <pre id="pySnippet" class="code"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let baseUrl = window.location.origin;
+
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      clearTimeout(window._t);
+      window._t = setTimeout(() => el.style.display = "none", 3000);
+    }
+
+    function setBox(id, kind, text) {
+      const el = document.getElementById(id);
+      el.className = "status-box " + kind;
+      el.textContent = text;
+    }
+
+    async function api(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { "Content-Type": "application/json" },
+        ...opts,
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, status: res.status, data };
+    }
+
+    async function loadSettings() {
+      const res = await api("/api/settings");
+      if (!res.ok) {
+        setBox("settingsStatus", "err", "Failed to load settings: " + (res.data.error || res.status));
+        return;
+      }
+      const s = res.data;
+      document.getElementById("cfgFileLabel").textContent = s.configFile || "config.json";
+      document.getElementById("endpoint").value = s.endpoint || "";
+      document.getElementById("server_name").value = s.server_name || "";
+      document.getElementById("namespace_uri").value = s.namespace_uri || "";
+      document.getElementById("log_level").value = s.log_level || "INFO";
+      document.getElementById("log_dir").value = s.log_dir || "logs";
+      document.getElementById("tags_file").value = s.tags_file || "";
+      document.getElementById("mapping_file").value = s.mapping_file || "";
+      document.getElementById("scenarios_file").value = s.scenarios_file || "";
+      document.getElementById("time_scale").value = s.time_scale ?? 1.0;
+      document.getElementById("enable_opc_da_proxy_map").checked = Boolean(s.enable_opc_da_proxy_map);
+
+      document.getElementById("summaryKpis").innerHTML = `
+        <span class="kpi">Schema: v${s.schemaVersion || 1}</span>
+        <span class="kpi">Published Tags/Plugs: ${s.tagCount ?? 0}</span>
+        <span class="kpi">Scenarios: ${s.scenarioCount ?? 0}</span>
+        <span class="kpi">Sequences: ${s.sequenceCount ?? 0}</span>
+        <span class="kpi">Log Level: ${s.log_level || "INFO"}</span>
+      `;
+    }
+
+    async function saveSettings(applyRestart) {
+      const payload = {
+        applyRestart,
+        endpoint: document.getElementById("endpoint").value.trim(),
+        server_name: document.getElementById("server_name").value.trim(),
+        namespace_uri: document.getElementById("namespace_uri").value.trim(),
+        log_level: document.getElementById("log_level").value,
+        log_dir: document.getElementById("log_dir").value.trim(),
+        tags_file: document.getElementById("tags_file").value.trim(),
+        mapping_file: document.getElementById("mapping_file").value.trim(),
+        scenarios_file: document.getElementById("scenarios_file").value.trim(),
+        time_scale: Number(document.getElementById("time_scale").value || "1"),
+        enable_opc_da_proxy_map: document.getElementById("enable_opc_da_proxy_map").checked,
+      };
+      const res = await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
+      if (!res.ok) {
+        setBox("settingsStatus", "err", "Save failed: " + (res.data.error || res.status));
+        return;
+      }
+      const badge = document.getElementById("restartBadge");
+      if (res.data.restarted) {
+        badge.className = "badge ok";
+        badge.textContent = "Restarted & Synced";
+        setBox("settingsStatus", "ok", "Settings saved and OPC UA server restarted cleanly at " + res.data.settings.endpoint);
+        toast("Settings saved & OPC UA server restarted");
+      } else if (res.data.restartRequired) {
+        badge.className = "badge warn";
+        badge.textContent = "Restart Pending";
+        setBox("settingsStatus", "warn", "Settings saved. Click 'Restart OPC UA Server Only' (or 'Save & Restart') to apply endpoint/tag/namespace changes.");
+        toast("Settings saved (restart required)");
+      } else {
+        badge.className = "badge ok";
+        badge.textContent = "Synced";
+        setBox("settingsStatus", "ok", "Settings saved and applied live.");
+        toast("Settings saved");
+      }
+      await loadSettings();
+      await loadExternalScenarios();
+    }
+
+    async function restartServer() {
+      setBox("settingsStatus", "warn", "Restarting OPC UA server...");
+      const res = await api("/api/server/restart", { method: "POST" });
+      if (!res.ok) {
+        setBox("settingsStatus", "err", "Restart failed: " + (res.data.error || res.status));
+        return;
+      }
+      const badge = document.getElementById("restartBadge");
+      badge.className = "badge ok";
+      badge.textContent = "Restarted & Synced";
+      const sum = res.data.schemaSummary || {};
+      setBox("settingsStatus", "ok", `OPC UA server restarted at ${res.data.endpoint} (ns=${res.data.namespaceIndex}, schema v${sum.schemaVersion || 1}, ${sum.publishedPlugCount ?? 0} tags).`);
+      toast("OPC UA server restarted");
+      await loadSettings();
+      await loadExternalScenarios();
+    }
+
+    function previewUpload(kind) {
+      const input = document.getElementById(kind === "tags" ? "tagsFileInput" : "scenarioFileInput");
+      const file = input.files && input.files[0];
+      if (!file) return;
+      const boxId = kind === "tags" ? "tagsImportStatus" : "scenarioImportStatus";
+      setBox(boxId, "warn", `Selected file: ${file.name} (${(file.size / 1024).toFixed(1)} KB). Click Validate & Import to apply.`);
+    }
+
+    async function readJsonFromControls(fileInputId, pasteId) {
+      const input = document.getElementById(fileInputId);
+      const paste = document.getElementById(pasteId).value.trim();
+      let text = "";
+      if (input.files && input.files[0]) {
+        text = await input.files[0].text();
+      } else if (paste) {
+        text = paste;
+      } else {
+        throw new Error("Select a .json file or paste JSON text first.");
+      }
+      return JSON.parse(text);
+    }
+
+    async function importTags() {
+      try {
+        const doc = await readJsonFromControls("tagsFileInput", "tagsJsonPaste");
+        const restartOpc = document.getElementById("tagsRestartCheck").checked;
+        setBox("tagsImportStatus", "warn", "Validating and importing Plugs/Tags JSON...");
+        const res = await api("/api/tags/import", {
+          method: "POST",
+          body: JSON.stringify({ document: doc, restartOpc }),
+        });
+        if (!res.ok) {
+          setBox("tagsImportStatus", "err", "Import failed: " + (res.data.error || res.status));
+          return;
+        }
+        const s = res.data.schemaSummary || {};
+        setBox(
+          "tagsImportStatus",
+          "ok",
+          `Imported to ${res.data.path}\nSchema v${s.schemaVersion || 1} | Equipment: ${s.equipmentCount ?? 0} | Published Plugs: ${s.publishedPlugCount ?? 0} | Unresolved: ${s.unresolvedStatusCount ?? 0}\nOPC UA restarted: ${res.data.restarted}`
+        );
+        toast("Plugs/Tags JSON imported");
+        await loadSettings();
+        await loadExternalScenarios();
+      } catch (err) {
+        setBox("tagsImportStatus", "err", err.message);
+      }
+    }
+
+    async function importScenarios() {
+      try {
+        const doc = await readJsonFromControls("scenarioFileInput", "scenarioJsonPaste");
+        const mode = document.getElementById("scenarioImportMode").value;
+        setBox("scenarioImportStatus", "warn", `Validating and importing Scenarios JSON (${mode})...`);
+        const res = await api("/api/scenarios/import", {
+          method: "POST",
+          body: JSON.stringify({ document: doc, mode }),
+        });
+        if (!res.ok) {
+          setBox("scenarioImportStatus", "err", "Import failed: " + (res.data.error || res.status));
+          return;
+        }
+        setBox(
+          "scenarioImportStatus",
+          "ok",
+          `Imported (${res.data.mode}) to ${res.data.path}\nImported: ${res.data.importedScenarioCount} scenario(s), ${res.data.importedSequenceCount} sequence(s)\nTotal active: ${res.data.totalScenarioCount} scenario(s), ${res.data.totalSequenceCount} sequence(s)`
+        );
+        toast("Scenarios JSON imported");
+        await loadSettings();
+        await loadExternalScenarios();
+      } catch (err) {
+        setBox("scenarioImportStatus", "err", err.message);
+      }
+    }
+
+    async function loadExternalScenarios() {
+      const res = await api("/api/external/scenarios");
+      if (!res.ok) return;
+      const sel = document.getElementById("apiScenarioSelect");
+      const items = res.data.scenarios || [];
+      sel.innerHTML = items.map(it =>
+        `<option value="${it.name}">${it.name} (${it.stepCount} steps${it.valid === false ? " — INVALID" : ""})</option>`
+      ).join("") || `<option value="">(no scenarios loaded)</option>`;
+      updateSnippets(items[0]?.name || "SGP_MoveTwoPointsNormal");
+    }
+
+    function updateSnippets(sampleName) {
+      document.getElementById("curlSnippet").textContent =
+`curl -X POST "${baseUrl}/api/external/execute" \\
+  -H "Content-Type: application/json" \\
+  -d '{"scenario":"${sampleName}","wait":true,"timeoutSeconds":30,"resetFirst":true,"timeScale":0.1}'`;
+
+      document.getElementById("pySnippet").textContent =
+`import requests
+
+r = requests.post("${baseUrl}/api/external/execute", json={
+    "scenario": "${sampleName}",
+    "wait": True,          # False returns HTTP 202 + pollUrl
+    "timeoutSeconds": 30,
+    "resetFirst": True,
+    "timeScale": 0.1,
+})
+print(r.status_code, r.json()["status"], r.json().get("executionId"))`;
+    }
+
+    function copySnippet(id) {
+      const txt = document.getElementById(id).textContent;
+      navigator.clipboard?.writeText(txt).then(() => toast("Copied snippet"));
+    }
+
+    async function testExternalExecute() {
+      const scenario = document.getElementById("apiScenarioSelect").value;
+      if (!scenario) return;
+      const payload = {
+        scenario,
+        wait: document.getElementById("apiWaitCheck").checked,
+        resetFirst: document.getElementById("apiResetCheck").checked,
+        timeScale: Number(document.getElementById("apiTimeScale").value || "0.1"),
+        timeoutSeconds: Number(document.getElementById("apiTimeout").value || "30"),
+      };
+      const box = document.getElementById("apiResponseBox");
+      box.textContent = "Calling POST /api/external/execute ...";
+      const res = await api("/api/external/execute", { method: "POST", body: JSON.stringify(payload) });
+      box.textContent = `HTTP ${res.status}\n` + JSON.stringify(res.data, null, 2);
+      updateSnippets(scenario);
+    }
+
+    loadSettings();
+    loadExternalScenarios();
+  </script>
+</body>
+</html>

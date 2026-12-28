@@ -10,5 +10,6 @@
   "mapping_file": "config/project_mapping.json",
   "scenarios_file": "scenarios/sgp_scenarios.json",
   "log_dir": "logs",
+  "log_level": "INFO",
   "time_scale": 1.0
 }
