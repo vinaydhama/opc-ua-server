@@ -89,6 +89,9 @@ pip install -r requirements.txt
 
 ### 2. Run the Simulator + No-Code Step Editor
 
+**Windows (one-click launcher):** Double-click `start_server.bat` (automatically creates `.venv` and installs `requirements.txt` on first run, and forwards any extra arguments like `start_server.bat --config config.demo.json`).
+
+**Command line (Windows / macOS / Linux):**
 ```bash
 python server.py
 ```
