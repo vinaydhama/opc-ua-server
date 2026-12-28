@@ -798,6 +798,38 @@ class TestSettingsAndExternalApi(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(code, 200)
                 self.assertEqual(run_new["status"], "passed")
+
+                # 9. Slow-motion speed (< 1.0): verify 0.5x -> timeScale=2.0 and speed<=0 rejected
+                slow_sc = {
+                    "schemaVersion": 1,
+                    "sequences": {},
+                    "scenarios": {
+                        "SlowMoTest": [
+                            {"op": "wait", "durationMs": 80},
+                        ]
+                    },
+                }
+                code, _ = await asyncio.to_thread(
+                    _http_req, f"{base}/api/scenarios/import", "POST",
+                    {"document": slow_sc, "mode": "merge"},
+                )
+                self.assertEqual(code, 200)
+
+                code, bad_sp = await asyncio.to_thread(
+                    _http_req, f"{base}/api/external/execute", "POST",
+                    {"scenario": "SlowMoTest", "wait": True, "speed": 0},
+                )
+                self.assertEqual(code, 400)
+
+                code, slow_res = await asyncio.to_thread(
+                    _http_req, f"{base}/api/external/execute", "POST",
+                    {"scenario": "SlowMoTest", "wait": True, "speed": 0.5},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(slow_res["status"], "passed")
+                self.assertAlmostEqual(slow_res["timeScale"], 2.0, places=3)
+                self.assertAlmostEqual(slow_res["speed"], 0.5, places=3)
+                self.assertGreaterEqual(slow_res["durationMs"], 140)
             finally:
                 await web.stop()
                 await runtime.opc_server.stop()

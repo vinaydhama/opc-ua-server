@@ -111,6 +111,7 @@ class SimulatorRuntime:
             "scenarios_file": str(self.config.get("scenarios_file", "scenarios/sgp_scenarios.json")),
             "resolvedScenariosFile": str(self._scenarios_path()),
             "time_scale": float(self.config.get("time_scale", 1.0)),
+            "speed": round(1.0 / float(self.config.get("time_scale", 1.0)), 4),
             "enable_opc_da_proxy_map": bool(self.config.get("enable_opc_da_proxy_map", True)),
             "validLogLevels": list(VALID_LOG_LEVELS),
             "tagCount": len(self.tag_store.list_defs()),
@@ -166,7 +167,14 @@ class SimulatorRuntime:
                     restart_required = True
                 new_cfg[str_key] = val
 
-        if "time_scale" in updates:
+        if "speed" in updates:
+            sp = float(updates["speed"])
+            if sp <= 0:
+                raise ValueError("speed must be > 0 (e.g. 0.5 for 2x slow motion, 2.0 for 2x faster)")
+            ts = round(1.0 / sp, 6)
+            new_cfg["time_scale"] = ts
+            self.engine.time_scale = max(0.01, ts)
+        elif "time_scale" in updates:
             ts = float(updates["time_scale"])
             if ts <= 0:
                 raise ValueError("time_scale must be > 0")

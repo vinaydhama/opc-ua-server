@@ -259,10 +259,19 @@
               <button class="btn" onclick="resetSimulator()">↺ Reset Tags</button>
               <span class="spacer"></span>
               <label style="color:var(--muted);font-size:11px;">Speed:</label>
-              <select id="timeScale">
-                <option value="1.0">1× (Real-time)</option>
-                <option value="0.25">4× Faster</option>
-                <option value="0.1">10× Faster</option>
+              <select id="timeScale" title="Playback speed (below 1× = slow motion)">
+                <optgroup label="Slow Motion (&lt; 1×)">
+                  <option value="10.0">0.1× (10× Slower)</option>
+                  <option value="5.0">0.2× (5× Slower)</option>
+                  <option value="4.0">0.25× (4× Slower)</option>
+                  <option value="2.0">0.5× (2× Slower)</option>
+                </optgroup>
+                <optgroup label="Normal &amp; Fast">
+                  <option value="1.0" selected>1× (Real-time)</option>
+                  <option value="0.5">2× Faster</option>
+                  <option value="0.25">4× Faster</option>
+                  <option value="0.1">10× Faster</option>
+                </optgroup>
               </select>
             </div>
 

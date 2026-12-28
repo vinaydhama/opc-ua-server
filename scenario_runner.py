@@ -200,9 +200,16 @@ def main() -> None:
     parser.add_argument("--export-opcua", type=Path, default=None, metavar="PATH", help="Export affected tags to NodeSet2 XML or client JSON")
     parser.add_argument("--export-format", choices=["xml", "json"], default=None, help="Override export format")
     parser.add_argument("--args", type=str, default="{}", help="JSON object of scenario parameters")
-    parser.add_argument("--time-scale", type=float, default=1.0, help="Delay scale multiplier (e.g. 0.1 = 10x faster)")
+    parser.add_argument("--time-scale", type=float, default=1.0, help="Delay scale multiplier (e.g. 2.0 = 0.5x slow motion, 0.1 = 10x faster)")
+    parser.add_argument("--speed", type=float, default=None, help="Playback speed (e.g. 0.5 = 2x slow motion, 1.0 = real-time, 2.0 = 2x faster)")
     parser.add_argument("--no-reset", action="store_true", help="Do not reset tags to initial values before running")
     args = parser.parse_args()
+
+    if args.speed is not None:
+        if args.speed <= 0:
+            print("ERROR: --speed must be > 0 (e.g. 0.5 for 2x slow motion)")
+            sys.exit(1)
+        args.time_scale = 1.0 / args.speed
 
     args_dict = json.loads(args.args)
 

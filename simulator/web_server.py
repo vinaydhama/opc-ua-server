@@ -352,12 +352,27 @@ class SimulatorWebServer:
             if not isinstance(payload, dict) or not payload.get("scenario"):
                 await self._send_json(writer, 400, {"error": "Required field: scenario"})
                 return
+            time_scale: float | None = None
+            try:
+                if payload.get("speed") is not None:
+                    sp = float(payload["speed"])
+                    if sp <= 0:
+                        raise ValueError("speed must be > 0 (e.g. 0.5 for 2x slow motion)")
+                    time_scale = 1.0 / sp
+                elif payload.get("timeScale") is not None:
+                    ts = float(payload["timeScale"])
+                    if ts <= 0:
+                        raise ValueError("timeScale must be > 0")
+                    time_scale = ts
+            except (TypeError, ValueError) as exc:
+                await self._send_json(writer, 400, {"error": str(exc)})
+                return
             try:
                 res = await self.engine.start(
                     str(payload["scenario"]),
                     payload.get("args"),
                     reset_first=bool(payload.get("resetFirst", True)),
-                    time_scale=float(payload["timeScale"]) if payload.get("timeScale") is not None else None,
+                    time_scale=time_scale,
                     restart_if_running=bool(payload.get("restartIfRunning", True)),
                 )
             except RuntimeError as exc:
@@ -579,7 +594,21 @@ class SimulatorWebServer:
             stop_on_timeout = bool(payload.get("stopOnTimeout", False))
             reset_first = bool(payload.get("resetFirst", True))
             restart_if_running = bool(payload.get("restartIfRunning", True))
-            time_scale = float(payload["timeScale"]) if payload.get("timeScale") is not None else None
+            time_scale: float | None = None
+            try:
+                if payload.get("speed") is not None:
+                    sp = float(payload["speed"])
+                    if sp <= 0:
+                        raise ValueError("speed must be > 0 (e.g. 0.5 for 2x slow motion)")
+                    time_scale = 1.0 / sp
+                elif payload.get("timeScale") is not None:
+                    ts = float(payload["timeScale"])
+                    if ts <= 0:
+                        raise ValueError("timeScale must be > 0")
+                    time_scale = ts
+            except (TypeError, ValueError) as exc:
+                await self._send_json(writer, 400, {"error": str(exc)})
+                return
 
             try:
                 val = await self.engine.start(
@@ -594,10 +623,15 @@ class SimulatorWebServer:
                 return
 
             exec_id = self.engine.active_execution_id or ""
+            speed_meta = {
+                "timeScale": self.engine.time_scale,
+                "speed": round(1.0 / self.engine.time_scale, 4) if self.engine.time_scale > 0 else 1.0,
+            }
             if not val.valid:
                 exec_rec = self.engine.get_execution(exec_id, include_logs=True, include_preview=False) or {}
                 await self._send_json(writer, 400, {
                     **exec_rec,
+                    **speed_meta,
                     "error": self.engine.last_error or "Validation failed",
                 })
                 return
@@ -606,6 +640,7 @@ class SimulatorWebServer:
                 exec_rec = self.engine.get_execution(exec_id, include_logs=False, include_preview=False) or {}
                 await self._send_json(writer, 202, {
                     **exec_rec,
+                    **speed_meta,
                     "pollUrl": f"/api/external/executions/{exec_id}",
                 })
                 return
@@ -619,13 +654,14 @@ class SimulatorWebServer:
             if timed_out:
                 await self._send_json(writer, 408, {
                     **exec_rec,
+                    **speed_meta,
                     "status": "timeout",
                     "error": f"Execution timed out after {timeout_seconds}s",
                     "pollUrl": f"/api/external/executions/{exec_id}",
                 })
                 return
             http_code = 200 if exec_rec.get("status") == "passed" else 422
-            await self._send_json(writer, http_code, exec_rec)
+            await self._send_json(writer, http_code, {**exec_rec, **speed_meta})
             return
 
         if method == "GET" and path == "/api/external/executions":

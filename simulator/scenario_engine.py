@@ -209,6 +209,7 @@ class ScenarioEngine:
             "logFile": str(self._log_file) if self._log_file else None,
             "logDir": str(self.log_dir) if self.log_dir else None,
             "timeScale": self.time_scale,
+            "speed": round(1.0 / self.time_scale, 4) if self.time_scale > 0 else 1.0,
         }
 
     def _register_execution(
