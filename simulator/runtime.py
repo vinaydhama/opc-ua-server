@@ -69,6 +69,7 @@ class SimulatorRuntime:
         self.config.setdefault("scenarios_file", "scenarios/sgp_scenarios.json")
         self.config.setdefault("time_scale", 1.0)
         self.config.setdefault("enable_opc_da_proxy_map", True)
+        self.config.setdefault("remote_servers", {})
         self.config_path = config_path
         self.base_dir = base_dir
 
@@ -116,6 +117,7 @@ class SimulatorRuntime:
             "time_scale": float(self.config.get("time_scale", 1.0)),
             "speed": round(1.0 / float(self.config.get("time_scale", 1.0)), 4),
             "enable_opc_da_proxy_map": bool(self.config.get("enable_opc_da_proxy_map", True)),
+            "remote_servers": dict(self.config.get("remote_servers") or {}),
             "validLogLevels": list(VALID_LOG_LEVELS),
             "tagCount": len(self.tag_store.list_defs()),
             "schemaVersion": self.tag_store.schema_version,
@@ -187,6 +189,35 @@ class SimulatorRuntime:
 
         if "enable_opc_da_proxy_map" in updates:
             new_cfg["enable_opc_da_proxy_map"] = bool(updates["enable_opc_da_proxy_map"])
+
+        if "remote_servers" in updates:
+            rs_raw = updates["remote_servers"]
+            if not isinstance(rs_raw, dict):
+                raise ValueError("remote_servers must be a JSON object mapping name -> profile")
+            clean_rs: dict[str, dict[str, Any]] = {}
+            for name, prof in rs_raw.items():
+                key = str(name).strip()
+                if not key:
+                    raise ValueError("Remote server name cannot be empty")
+                if isinstance(prof, str):
+                    ep = prof.strip()
+                    ns_uri = ""
+                    timeout_s = 5.0
+                elif isinstance(prof, dict):
+                    ep = str(prof.get("endpoint") or "").strip()
+                    ns_uri = str(prof.get("namespaceUri") or "").strip()
+                    timeout_s = max(0.5, float(prof.get("timeoutSeconds", 5.0)))
+                else:
+                    raise ValueError(f"Invalid profile for remote server {key!r}")
+                if not ep.startswith("opc.tcp://"):
+                    raise ValueError(f"Remote server {key!r} endpoint must start with 'opc.tcp://'")
+                clean_rs[key] = {
+                    "endpoint": ep,
+                    "namespaceUri": ns_uri,
+                    "timeoutSeconds": timeout_s,
+                }
+            new_cfg["remote_servers"] = clean_rs
+            self.engine.reload(remote_servers=clean_rs)
 
         # Validate new scenarios_file immediately if changed (before persisting)
         if "scenarios_file" in updates and new_cfg["scenarios_file"] != self.config.get("scenarios_file"):

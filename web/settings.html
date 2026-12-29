@@ -195,6 +195,21 @@
       <div id="settingsStatus" class="status-box"></div>
     </section>
 
+    <!-- 1B. REMOTE OPC UA SERVERS (FOR remoteWrite / remoteRead) -->
+    <section class="card">
+      <h2>Remote OPC UA Servers (Client Targets)</h2>
+      <p class="desc">
+        Configure named external OPC UA servers (for example, a second simulator launched via <code>start_multi_servers.bat</code> on port <code>4841</code>, or a PLC).
+        Use these names in <strong>remoteWrite</strong> / <strong>remoteRead</strong> steps in the Step Editor.
+      </p>
+      <div id="remoteServersList" style="display:grid;gap:8px;margin-bottom:10px;"></div>
+      <div class="actions" style="margin-top:8px;">
+        <button class="btn" onclick="addRemoteServerRow()">+ Add Remote Server</button>
+        <button class="btn primary" onclick="saveRemoteServers()">Save Remote Servers</button>
+      </div>
+      <div id="remoteServersStatus" class="status-box"></div>
+    </section>
+
     <!-- 2. PLUGS & SCENARIO JSON IMPORTS -->
     <div class="grid-2">
       <section class="card">
@@ -381,6 +396,13 @@
       document.getElementById("time_scale").value = s.time_scale ?? 1.0;
       updateSpeedHint();
       document.getElementById("enable_opc_da_proxy_map").checked = Boolean(s.enable_opc_da_proxy_map);
+      remoteServerRows = Object.entries(s.remote_servers || {}).map(([name, prof]) => ({
+        name,
+        endpoint: typeof prof === "string" ? prof : (prof.endpoint || ""),
+        namespaceUri: typeof prof === "string" ? "" : (prof.namespaceUri || ""),
+        timeoutSeconds: typeof prof === "string" ? 5 : (prof.timeoutSeconds ?? 5),
+      }));
+      renderRemoteServers();
 
       document.getElementById("summaryKpis").innerHTML = `
         <span class="kpi">Schema: v${s.schemaVersion || 1}</span>
@@ -390,6 +412,99 @@
         <span class="kpi">Log Level: ${s.log_level || "INFO"}</span>
         <span class="kpi">Speed: ${s.speed ?? 1}×</span>
       `;
+    }
+
+    let remoteServerRows = [];
+
+    function escHtml(v) {
+      return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function renderRemoteServers() {
+      const box = document.getElementById("remoteServersList");
+      if (!remoteServerRows.length) {
+        box.innerHTML = `<div class="muted">No remote OPC UA servers configured yet. Click <strong>+ Add Remote Server</strong> to add one (e.g., <code>ServerB</code> → <code>opc.tcp://127.0.0.1:4841/freeopcua/server/</code>).</div>`;
+        return;
+      }
+      box.innerHTML = remoteServerRows.map((r, i) => `
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;padding:10px;">
+          <div class="field" style="width:140px;"><label>Name</label>
+            <input class="mono" value="${escHtml(r.name)}" placeholder="ServerB" oninput="remoteServerRows[${i}].name = this.value" />
+          </div>
+          <div class="field" style="flex:1;min-width:260px;"><label>Endpoint URL</label>
+            <input class="mono" value="${escHtml(r.endpoint)}" placeholder="opc.tcp://127.0.0.1:4841/freeopcua/server/" oninput="remoteServerRows[${i}].endpoint = this.value" />
+          </div>
+          <div class="field" style="width:220px;"><label>Namespace URI (optional)</label>
+            <input class="mono" value="${escHtml(r.namespaceUri)}" placeholder="urn:opcua:hmi-simulator" oninput="remoteServerRows[${i}].namespaceUri = this.value" />
+          </div>
+          <div class="field" style="width:90px;"><label>Timeout (s)</label>
+            <input type="number" min="0.5" step="0.5" class="mono" value="${escHtml(r.timeoutSeconds)}" oninput="remoteServerRows[${i}].timeoutSeconds = Number(this.value || 5)" />
+          </div>
+          <button class="btn" onclick="testRemoteServer(${i})">Test</button>
+          <button class="btn sm danger" style="background:var(--red);color:#fff;border-color:var(--red);" onclick="deleteRemoteServerRow(${i})">Delete</button>
+        </div>
+      `).join("");
+    }
+
+    function addRemoteServerRow() {
+      remoteServerRows.push({
+        name: `Server${remoteServerRows.length + 2}`,
+        endpoint: `opc.tcp://127.0.0.1:${4841 + remoteServerRows.length}/freeopcua/server/`,
+        namespaceUri: "urn:opcua:hmi-simulator",
+        timeoutSeconds: 5,
+      });
+      renderRemoteServers();
+    }
+
+    function deleteRemoteServerRow(i) {
+      remoteServerRows.splice(i, 1);
+      renderRemoteServers();
+    }
+
+    async function testRemoteServer(i) {
+      const r = remoteServerRows[i];
+      if (!r || !r.endpoint) return;
+      setBox("remoteServersStatus", "warn", `Testing connection to ${r.endpoint} ...`);
+      const res = await api("/api/remote-servers/test", {
+        method: "POST",
+        body: JSON.stringify({
+          endpoint: r.endpoint.trim(),
+          namespaceUri: r.namespaceUri.trim(),
+          timeoutSeconds: Number(r.timeoutSeconds || 5),
+        }),
+      });
+      if (!res.ok) {
+        setBox("remoteServersStatus", "err", `Connection failed (${r.endpoint}): ${res.data.error || res.status}`);
+        return;
+      }
+      setBox(
+        "remoteServersStatus",
+        "ok",
+        `Connected to ${res.data.endpoint}\nNamespaces: ${(res.data.namespaces || []).join(", ")}\nMatched namespace index: ${res.data.matchedNamespaceIndex ?? "N/A"}`
+      );
+    }
+
+    async function saveRemoteServers() {
+      const obj = {};
+      for (const r of remoteServerRows) {
+        const name = (r.name || "").trim();
+        if (!name) { setBox("remoteServersStatus", "err", "Every remote server row needs a Name."); return; }
+        obj[name] = {
+          endpoint: (r.endpoint || "").trim(),
+          namespaceUri: (r.namespaceUri || "").trim(),
+          timeoutSeconds: Number(r.timeoutSeconds || 5),
+        };
+      }
+      const res = await api("/api/settings", {
+        method: "PUT",
+        body: JSON.stringify({ remote_servers: obj }),
+      });
+      if (!res.ok) {
+        setBox("remoteServersStatus", "err", "Save failed: " + (res.data.error || res.status));
+        return;
+      }
+      setBox("remoteServersStatus", "ok", `Saved ${Object.keys(obj).length} remote OPC UA server profile(s). Reload Step Editor to use updated list.`);
+      toast("Remote OPC UA servers saved");
     }
 
     function updateSpeedHint() {

@@ -32,6 +32,7 @@ APP_FILES = [
     "scenario_runner.py",
     "test_client.py",
     "start_server.bat",
+    "start_multi_servers.bat",
     "install_offline.bat",
     "requirements.txt",
     "requirements-offline.txt",

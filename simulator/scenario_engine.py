@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import LogEntry, utc_now_iso, values_equal
+from .remote_opc_client import RemoteOpcClientManager, resolve_remote_target
 from .scenario_validator import (
     ScenarioValidator,
     ValidationResult,
@@ -38,12 +39,16 @@ class ScenarioEngine:
         scenario_doc: dict[str, Any],
         log_dir: Path | None = None,
         time_scale: float = 1.0,
+        remote_servers: dict[str, Any] | None = None,
+        remote_client: RemoteOpcClientManager | None = None,
     ) -> None:
         self.tag_store = tag_store
         self.mapping = mapping
         self.scenario_doc = scenario_doc
         self.log_dir = log_dir
         self.time_scale = max(0.01, float(time_scale))
+        self.remote_servers: dict[str, Any] = dict(remote_servers or {})
+        self.remote_client = remote_client or RemoteOpcClientManager()
 
         self.status: str = "idle"  # idle | running | paused | passed | failed | stopped
         self.active_scenario: str | None = None
@@ -68,6 +73,7 @@ class ScenarioEngine:
         mapping: dict[str, Any] | None = None,
         scenario_doc: dict[str, Any] | None = None,
         log_dir: Path | None = None,
+        remote_servers: dict[str, Any] | None = None,
     ) -> None:
         if tag_store is not None:
             self.tag_store = tag_store
@@ -77,6 +83,8 @@ class ScenarioEngine:
             self.scenario_doc = scenario_doc
         if log_dir is not None:
             self.log_dir = log_dir
+        if remote_servers is not None:
+            self.remote_servers = dict(remote_servers)
 
     def set_focus(self, scenario_name: str, affected_tags: list[str], affected_plugs: list[dict[str, Any]]) -> None:
         """Publish affected tags/plugs as the active Live Tags focus set."""
@@ -110,7 +118,12 @@ class ScenarioEngine:
         *,
         publish_focus: bool = False,
     ) -> ValidationResult:
-        validator = ScenarioValidator(self.tag_store, self.mapping, self.scenario_doc)
+        validator = ScenarioValidator(
+            self.tag_store,
+            self.mapping,
+            self.scenario_doc,
+            remote_servers=self.remote_servers,
+        )
         result = validator.validate_scenario(scenario_name, args)
         if publish_focus:
             self.set_focus(scenario_name, result.affected_tags, result.affected_plugs)
@@ -640,6 +653,71 @@ class ScenarioEngine:
                     self._record(scenario_name, source, idx, "setTag", f"SetRoute[{route_id}] {route_state_tag} = {new_rs!r}", tag=str(route_state_tag), value=new_rs, previous_value=prev_rs)
 
                 self._record(scenario_name, source, idx, "log", f"Set Route completed: {route_id}", status="info")
+
+            elif op == "remoteWrite":
+                server_name = self._resolve_str(step, "server", "serverParam", env) if (step.get("server") or step.get("serverParam")) else ""
+                endpoint = self._resolve_str(step, "endpoint", "endpointParam", env) if (step.get("endpoint") or step.get("endpointParam")) else ""
+                node_id = self._resolve_str(step, "nodeId", "nodeIdParam", env)
+                val = self._resolve_val(step, "value", "valueParam", env)
+                dt = str(step.get("dataType") or "auto")
+                try:
+                    resolved_ep, resolved_ns, timeout_s = resolve_remote_target(
+                        self.remote_servers,
+                        server_name=server_name,
+                        endpoint=endpoint,
+                        namespace_uri=str(step.get("namespaceUri") or ""),
+                    )
+                    res = await self.remote_client.write_node(
+                        resolved_ep,
+                        node_id,
+                        val,
+                        dt,
+                        namespace_uri=resolved_ns,
+                        timeout_seconds=timeout_s,
+                    )
+                except Exception as exc:
+                    msg = f"RemoteWrite failed ({server_name or endpoint} | {node_id} = {val!r}): {exc}"
+                    self._record(scenario_name, source, idx, op, msg, tag=node_id, value=val, status="error")
+                    raise ScenarioFailedError(msg) from exc
+                self._record(
+                    scenario_name, source, idx, op,
+                    f"RemoteWrite {server_name or resolved_ep} | {res['nodeId']} = {res['value']!r} (Good)",
+                    tag=res["nodeId"], value=res["value"], status="ok",
+                )
+
+            elif op == "remoteRead":
+                server_name = self._resolve_str(step, "server", "serverParam", env) if (step.get("server") or step.get("serverParam")) else ""
+                endpoint = self._resolve_str(step, "endpoint", "endpointParam", env) if (step.get("endpoint") or step.get("endpointParam")) else ""
+                node_id = self._resolve_str(step, "nodeId", "nodeIdParam", env)
+                store_as = str(step.get("storeAs") or "")
+                try:
+                    resolved_ep, resolved_ns, timeout_s = resolve_remote_target(
+                        self.remote_servers,
+                        server_name=server_name,
+                        endpoint=endpoint,
+                        namespace_uri=str(step.get("namespaceUri") or ""),
+                    )
+                    res = await self.remote_client.read_node(
+                        resolved_ep,
+                        node_id,
+                        namespace_uri=resolved_ns,
+                        timeout_seconds=timeout_s,
+                    )
+                except Exception as exc:
+                    msg = f"RemoteRead failed ({server_name or endpoint} | {node_id}): {exc}"
+                    self._record(scenario_name, source, idx, op, msg, tag=node_id, status="error")
+                    raise ScenarioFailedError(msg) from exc
+                if res.get("isBadQuality"):
+                    msg = f"RemoteRead bad quality ({server_name or resolved_ep} | {res['nodeId']}): {res['statusCode']}"
+                    self._record(scenario_name, source, idx, op, msg, tag=res["nodeId"], status="error")
+                    raise ScenarioFailedError(msg)
+                if store_as:
+                    env[store_as] = res["value"]
+                self._record(
+                    scenario_name, source, idx, op,
+                    f"RemoteRead {server_name or resolved_ep} | {res['nodeId']} -> {res['value']!r} ({res['statusCode']})",
+                    tag=res["nodeId"], value=res["value"], status="ok",
+                )
 
             elif op == "call":
                 seq_name = str(step["sequence"])

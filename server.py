@@ -76,6 +76,7 @@ async def run_simulator(
         scenario_doc=scenario_doc,
         log_dir=log_dir,
         time_scale=float(config.get("time_scale", 1.0)),
+        remote_servers=config.get("remote_servers") if isinstance(config.get("remote_servers"), dict) else {},
     )
 
     runtime = SimulatorRuntime(
@@ -155,10 +156,15 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Scripted OPC UA / DA Simulator for HMI Testing")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to config.json")
     parser.add_argument("--endpoint", type=str, default=None, help="Override OPC UA endpoint URL")
+    parser.add_argument("--server-name", type=str, default=None, help="Override OPC UA server display name")
+    parser.add_argument("--namespace-uri", type=str, default=None, help="Override OPC UA namespace URI")
+    parser.add_argument("--tags", type=str, default=None, help="Override tags/plugs JSON path")
+    parser.add_argument("--scenarios", type=str, default=None, help="Override scenarios JSON path")
+    parser.add_argument("--log-dir", type=str, default=None, help="Override log directory path")
     parser.add_argument("--web-host", type=str, default=None, help="Override web editor host")
     parser.add_argument("--web-port", type=int, default=None, help="Override web editor port")
     parser.add_argument("--no-web", action="store_true", help="Disable the web no-code editor")
-    parser.add_argument("--time-scale", type=float, default=None, help="Scenario delay multiplier (e.g. 0.1 = 10x faster)")
+    parser.add_argument("--time-scale", type=float, default=None, help="Scenario delay multiplier (e.g. 2.0 = 0.5x slow, 0.1 = 10x fast)")
     parser.add_argument("--log-level", default=None, choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     return parser.parse_args()
 
@@ -177,6 +183,16 @@ def main() -> None:
 
     if args.endpoint:
         config["endpoint"] = args.endpoint
+    if args.server_name:
+        config["server_name"] = args.server_name
+    if args.namespace_uri:
+        config["namespace_uri"] = args.namespace_uri
+    if args.tags:
+        config["tags_file"] = args.tags
+    if args.scenarios:
+        config["scenarios_file"] = args.scenarios
+    if args.log_dir:
+        config["log_dir"] = args.log_dir
     if args.web_host:
         config["web_host"] = args.web_host
     if args.web_port is not None:

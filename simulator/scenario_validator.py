@@ -8,12 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from .models import (
+    SUPPORTED_DATA_TYPES,
     SUPPORTED_PARAM_TYPES,
     PreviewStep,
     ValidationIssue,
     validate_and_coerce_value,
     validate_param_value,
 )
+from .remote_opc_client import resolve_remote_target
 from .tag_store import TagStore
 
 SUPPORTED_OPS = frozenset({
@@ -29,6 +31,8 @@ SUPPORTED_OPS = frozenset({
     "log",
     "call",
     "setRoute",
+    "remoteWrite",
+    "remoteRead",
 })
 
 
@@ -104,12 +108,19 @@ def format_safe_template(text: str, env: dict[str, Any]) -> str:
 class ScenarioValidator:
     """Validates schema, parameters, tags, plug mappings, routes, delays, and recursion."""
 
-    def __init__(self, tag_store: TagStore, mapping: dict[str, Any], scenario_doc: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        tag_store: TagStore,
+        mapping: dict[str, Any],
+        scenario_doc: dict[str, Any],
+        remote_servers: dict[str, Any] | None = None,
+    ) -> None:
         self.tag_store = tag_store
         self.mapping = mapping
         self.scenario_doc = scenario_doc
         self.equipment_map: dict[str, Any] = mapping.get("equipment", {})
         self.routes_map: dict[str, Any] = mapping.get("routes", {})
+        self.remote_servers: dict[str, Any] = dict(remote_servers or {})
         self.sequences: dict[str, Any] = scenario_doc.get("sequences", {})
         self.scenarios: dict[str, Any] = scenario_doc.get("scenarios", {})
 
@@ -645,6 +656,92 @@ class ScenarioValidator:
                             f"Log('Set Route completed: {route_id}')",
                             details={"message": f"Set Route completed: {route_id}"},
                         )
+
+                elif op == "remoteWrite":
+                    has_srv = bool(step.get("server") or step.get("serverParam"))
+                    has_ep = bool(step.get("endpoint") or step.get("endpointParam"))
+                    server_name = resolve_str_field(step, "server", "serverParam", env, location, idx, "server") if has_srv else ""
+                    endpoint = resolve_str_field(step, "endpoint", "endpointParam", env, location, idx, "endpoint") if has_ep else ""
+                    node_id = resolve_str_field(step, "nodeId", "nodeIdParam", env, location, idx, "nodeId")
+                    if not node_id or (has_srv and server_name is None) or (has_ep and endpoint is None):
+                        continue
+                    try:
+                        resolved_ep, resolved_ns, _to = resolve_remote_target(
+                            self.remote_servers,
+                            server_name=server_name or "",
+                            endpoint=endpoint or "",
+                            namespace_uri=str(step.get("namespaceUri") or ""),
+                        )
+                    except ValueError as exc:
+                        issues.append(ValidationIssue(
+                            code="INVALID_REMOTE_SERVER",
+                            message=str(exc),
+                            location=location,
+                            step_index=idx,
+                        ))
+                        continue
+                    dt = str(step.get("dataType") or "auto").strip()
+                    if dt.lower() != "auto" and dt != "" and dt not in SUPPORTED_DATA_TYPES:
+                        issues.append(ValidationIssue(
+                            code="INVALID_DATA_TYPE",
+                            message=f"Unsupported remoteWrite dataType {dt!r}; allowed: {list(SUPPORTED_DATA_TYPES)} or 'auto'",
+                            location=location,
+                            step_index=idx,
+                        ))
+                        continue
+                    has_val, raw_val = resolve_raw_value(step, "value", "valueParam", env, location, idx)
+                    if not has_val:
+                        continue
+                    coerced_val = raw_val
+                    if dt.lower() != "auto" and dt != "":
+                        ok, coerced_val, err = validate_and_coerce_value(raw_val, dt)
+                        if not ok:
+                            issues.append(ValidationIssue(
+                                code="TYPE_MISMATCH",
+                                message=f"remoteWrite value invalid for {dt}: {err}",
+                                location=location,
+                                step_index=idx,
+                            ))
+                            continue
+                    target_label = f"{server_name} ({resolved_ep})" if server_name else resolved_ep
+                    add_preview(
+                        location, idx, op,
+                        f"RemoteWrite({target_label} | {node_id} = {coerced_val!r})",
+                        resolved_value=coerced_val,
+                        details={"server": server_name, "endpoint": resolved_ep, "namespaceUri": resolved_ns, "nodeId": node_id, "dataType": dt},
+                    )
+
+                elif op == "remoteRead":
+                    has_srv = bool(step.get("server") or step.get("serverParam"))
+                    has_ep = bool(step.get("endpoint") or step.get("endpointParam"))
+                    server_name = resolve_str_field(step, "server", "serverParam", env, location, idx, "server") if has_srv else ""
+                    endpoint = resolve_str_field(step, "endpoint", "endpointParam", env, location, idx, "endpoint") if has_ep else ""
+                    node_id = resolve_str_field(step, "nodeId", "nodeIdParam", env, location, idx, "nodeId")
+                    if not node_id or (has_srv and server_name is None) or (has_ep and endpoint is None):
+                        continue
+                    try:
+                        resolved_ep, resolved_ns, _to = resolve_remote_target(
+                            self.remote_servers,
+                            server_name=server_name or "",
+                            endpoint=endpoint or "",
+                            namespace_uri=str(step.get("namespaceUri") or ""),
+                        )
+                    except ValueError as exc:
+                        issues.append(ValidationIssue(
+                            code="INVALID_REMOTE_SERVER",
+                            message=str(exc),
+                            location=location,
+                            step_index=idx,
+                        ))
+                        continue
+                    store_as = str(step.get("storeAs") or "")
+                    target_label = f"{server_name} ({resolved_ep})" if server_name else resolved_ep
+                    suffix = f" -> {store_as}" if store_as else ""
+                    add_preview(
+                        location, idx, op,
+                        f"RemoteRead({target_label} | {node_id}{suffix})",
+                        details={"server": server_name, "endpoint": resolved_ep, "namespaceUri": resolved_ns, "nodeId": node_id, "storeAs": store_as},
+                    )
 
                 elif op == "call":
                     seq_name = step.get("sequence")

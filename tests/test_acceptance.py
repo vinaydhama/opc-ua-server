@@ -956,5 +956,136 @@ class TestClientTrafficLogAndBadQuality(unittest.IsolatedAsyncioTestCase):
                 await opc.stop()
 
 
+class TestMultiServerAndRemoteClient(unittest.IsolatedAsyncioTestCase):
+    async def test_dual_servers_remote_write_read_and_validation(self) -> None:
+        from simulator.client_traffic_log import ClientTrafficLog
+
+        with tempfile.TemporaryDirectory() as td:
+            log_a = Path(td) / "a"
+            log_b = Path(td) / "b"
+
+            store_a = TagStore.from_json_file(TAGS_PATH)
+            store_b = TagStore.from_json_file(TAGS_PATH)
+            map_a = load_project_mapping(MAPPING_PATH)
+            map_b = load_project_mapping(MAPPING_PATH)
+            sc_b = load_scenario_file(SCENARIOS_PATH)
+
+            ep_a = "opc.tcp://127.0.0.1:48445/freeopcua/server/"
+            ep_b = "opc.tcp://127.0.0.1:48446/freeopcua/server/"
+            ns_a = "urn:opcua:sim-a"
+            ns_b = "urn:opcua:sim-b"
+
+            traffic_b = ClientTrafficLog(log_dir=log_b)
+            opc_a = OpcUaSimulatorServer(store_a, ep_a, "Sim A", "urn:opcua:sim-a", ns_a)
+            opc_b = OpcUaSimulatorServer(store_b, ep_b, "Sim B", "urn:opcua:sim-b", ns_b, traffic_log=traffic_b)
+            await opc_a.init()
+            await opc_b.init()
+
+            sc_a = {
+                "schemaVersion": 1,
+                "sequences": {},
+                "scenarios": {
+                    "CrossServerWriteRead": [
+                        {
+                            "op": "remoteWrite",
+                            "server": "ServerB",
+                            "nodeId": "Test.WritableCommand",
+                            "dataType": "String",
+                            "value": "FROM_SERVER_A",
+                        },
+                        {
+                            "op": "remoteRead",
+                            "server": "ServerB",
+                            "nodeId": "Test.WritableCommand",
+                            "storeAs": "cmdReadBack",
+                        },
+                    ],
+                    "RemoteWriteReadOnlyFails": [
+                        {
+                            "op": "remoteWrite",
+                            "server": "ServerB",
+                            "nodeId": "Test.ReadOnlyStatus",
+                            "dataType": "String",
+                            "value": "SHOULD_FAIL",
+                        }
+                    ],
+                    "InvalidRemoteProfile": [
+                        {
+                            "op": "remoteWrite",
+                            "server": "DoesNotExist",
+                            "nodeId": "Test.WritableCommand",
+                            "dataType": "String",
+                            "value": "NO",
+                        }
+                    ],
+                    "InvalidRemoteType": [
+                        {
+                            "op": "remoteWrite",
+                            "server": "ServerB",
+                            "nodeId": "Test.WritableCommand",
+                            "dataType": "Int32",
+                            "value": "NOT_AN_INT",
+                        }
+                    ],
+                },
+            }
+
+            remote_profiles = {
+                "ServerB": {"endpoint": ep_b, "namespaceUri": ns_b, "timeoutSeconds": 5.0}
+            }
+            engine_a = ScenarioEngine(store_a, map_a, sc_a, log_dir=log_a, time_scale=0.01, remote_servers=remote_profiles)
+            engine_b = ScenarioEngine(store_b, map_b, sc_b, log_dir=log_b, time_scale=0.01)
+
+            web_a = SimulatorWebServer(
+                "127.0.0.1", 18085, BASE_DIR / "web", store_a, engine_a, Path(td) / "a.json",
+                ep_a, ns_a, lambda: opc_a.ns_idx,
+            )
+            await opc_a.start()
+            await opc_b.start()
+            await web_a.start()
+            try:
+                # 1. Both servers run independently and simultaneously; test connection API works
+                code, conn = await asyncio.to_thread(
+                    _http_req, "http://127.0.0.1:18085/api/remote-servers/test", "POST", {"server": "ServerB"}
+                )
+                self.assertEqual(code, 200)
+                self.assertTrue(conn["ok"])
+                self.assertIn(ns_b, conn["namespaces"])
+
+                # 2. Pre-run validation rejects unknown remote server and type mismatch
+                bad_srv = engine_a.validate("InvalidRemoteProfile")
+                self.assertFalse(bad_srv.valid)
+                self.assertEqual(bad_srv.issues[0].code, "INVALID_REMOTE_SERVER")
+
+                bad_type = engine_a.validate("InvalidRemoteType")
+                self.assertFalse(bad_type.valid)
+                self.assertEqual(bad_type.issues[0].code, "TYPE_MISMATCH")
+
+                # 3. Execute remoteWrite + remoteRead from Server A -> Server B
+                val, status = await engine_a.run_to_completion("CrossServerWriteRead")
+                self.assertTrue(val.valid)
+                self.assertEqual(status, "passed", engine_a.last_error)
+                await asyncio.sleep(0.3)
+                self.assertEqual(store_b.get_value("Test.WritableCommand"), "FROM_SERVER_A")
+
+                # 4. Server B's Client Traffic Log recorded Server A's remote Write!
+                b_logs = traffic_b.query(op="Write")
+                self.assertTrue(any(
+                    e["value"] == "FROM_SERVER_A" and e["quality"] == "Good"
+                    for e in b_logs["entries"]
+                ), f"Expected FROM_SERVER_A write in Server B traffic log: {b_logs['entries']}")
+
+                # 5. Writing to Server B's read-only tag fails cleanly & logs bad quality on Server B
+                val_ro, status_ro = await engine_a.run_to_completion("RemoteWriteReadOnlyFails")
+                self.assertTrue(val_ro.valid)
+                self.assertEqual(status_ro, "failed")
+                b_bad = traffic_b.query(quality="bad", op="Write")
+                self.assertTrue(any(e["statusCode"] == "BadNotWritable" for e in b_bad["entries"]))
+            finally:
+                await web_a.stop()
+                await opc_a.stop()
+                await opc_b.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

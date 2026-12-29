@@ -103,7 +103,9 @@ python server.py
   - `GET /api/client-logs?sinceSeq=0&clientId=&op=&quality=&valueOnly=0&search=`
   - `GET /api/client-logs/export?clientId=&op=&quality=&search=` — downloadable `.json` file
   - `POST /api/client-logs/clear`
-- **Settings & External API Page:** `http://127.0.0.1:8080/settings` (configure OPC UA endpoint, log level, log path, plugs/tags JSON path, mapping/scenarios paths, import Plugs JSON & Scenario JSON with `merge`/`replace`, hot-restart OPC UA server, and test the External Execution API live)
+- **Settings & External API Page:** `http://127.0.0.1:8080/settings` (configure OPC UA endpoint, log level, log path, plugs/tags JSON path, mapping/scenarios paths, **Remote OPC UA Servers** client targets with live connection testing, import Plugs JSON & Scenario JSON with `merge`/`replace`, hot-restart OPC UA server, and test the External Execution API live)
+- **Multiple OPC UA Server Instances:** Run **`start_multi_servers.bat`** (Windows) to launch `N` independent simulators with auto-incremented ports (`4840`/`8080`, `4841`/`8081`, ...) and separate `logs/instance_N/` folders, or pass `--endpoint`, `--web-port`, `--server-name`, `--namespace-uri`, `--tags`, `--scenarios`, and `--log-dir` to `server.py`.
+- **Write/Read Other OPC UA Servers from Scenarios (`remoteWrite` / `remoteRead`):** Configure named remote server profiles under **Settings → Remote OPC UA Servers** (or supply an explicit `opc.tcp://...` endpoint directly in the step), then add **`remoteWrite`** or **`remoteRead`** steps in the Step Editor (`GET /api/remote-servers`, `POST /api/remote-servers/test|write|read`).
 - **External Software Scenario Execution API:**
   - `GET /api/external/scenarios` — discover available scenarios, declared parameters, step counts, and affected tags
   - `POST /api/external/execute` (alias: `POST /api/scenarios/execute`) — execute a scenario synchronously (`"wait": true`, returns HTTP `200`/`422` with `executionId`, `status`, `durationMs`, `error`, and run-scoped `logs`) or asynchronously (`"wait": false`, returns HTTP `202` with `pollUrl`)

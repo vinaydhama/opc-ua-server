@@ -381,11 +381,12 @@
   <div id="toast" class="toast"></div>
 
   <script>
-    const OPS = ["setPlug", "setTag", "setTags", "wait", "waitUntil", "rampTag", "repeat", "assertTag", "log", "call", "setRoute", "getTag"];
+    const OPS = ["setPlug", "setTag", "setTags", "remoteWrite", "remoteRead", "wait", "waitUntil", "rampTag", "repeat", "assertTag", "log", "call", "setRoute", "getTag"];
     const PARAM_TYPES = ["equipmentId", "routeId", "tag", "integer", "number", "string", "boolean"];
 
     let doc = { schemaVersion: 1, sequences: {}, scenarios: {} };
     let mapping = { equipment: {}, routes: {} };
+    let remoteServers = {};
     let tags = [];
     let tagById = {};
     let daMapData = null;
@@ -434,17 +435,19 @@
     }
 
     async function init() {
-      const [statusRes, tagsRes, mapRes, scRes] = await Promise.all([
+      const [statusRes, tagsRes, mapRes, scRes, rsRes] = await Promise.all([
         api("/api/status"),
         api("/api/tags"),
         api("/api/mapping"),
         api("/api/scenarios"),
+        api("/api/remote-servers").catch(() => ({ data: { remoteServers: {} } })),
       ]);
       updateStatusUI(statusRes.data);
       tags = tagsRes.data.tags;
       tagById = Object.fromEntries(tags.map(t => [t.id, t]));
       mapping = mapRes.data;
       doc = scRes.data;
+      remoteServers = rsRes.data.remoteServers || {};
 
       const firstSc = Object.keys(doc.scenarios)[0];
       if (firstSc) { activeKind = "scenario"; activeName = firstSc; }
@@ -801,6 +804,46 @@
               </div>
             `).join("")}
           `;
+        } else if (step.op === "remoteWrite" || step.op === "remoteRead") {
+          const rsNames = Object.keys(remoteServers || {}).sort();
+          const useCustom = !step.server;
+          const dtVal = step.dataType || "auto";
+          const fakeDef = (dtVal && dtVal !== "auto") ? { dataType: dtVal } : null;
+          fieldsHtml = `
+            <div class="field"><label>Target Server</label>
+              <select class="mono" onchange="setRemoteTarget(${i}, this.value)">
+                <option value="__custom__" ${useCustom ? 'selected' : ''}>Custom endpoint...</option>
+                ${rsNames.map(n => `<option value="${esc(n)}" ${step.server === n ? 'selected' : ''}>${esc(n)} (${esc(remoteServers[n].endpoint || '')})</option>`).join("")}
+              </select>
+            </div>
+            ${useCustom ? `
+              <div class="field" style="min-width:260px;"><label>Endpoint URL</label>
+                <input class="mono" style="width:100%;" placeholder="opc.tcp://127.0.0.1:4841/freeopcua/server/" value="${esc(step.endpoint || '')}"
+                  onchange="updateStep(${i}, 'endpoint', this.value)" />
+              </div>` : ""}
+            <div class="field" style="min-width:230px;"><label>Remote NodeId</label>
+              <input class="mono" style="width:100%;" placeholder="ns=2;s=Test.WritableCommand" value="${esc(step.nodeId || '')}"
+                onchange="updateStep(${i}, 'nodeId', this.value)" />
+            </div>
+            ${step.op === "remoteWrite" ? `
+              <div class="field"><label>Data Type</label>
+                <select class="mono" onchange="updateStep(${i}, 'dataType', this.value)">
+                  ${["auto", "Boolean", "Int32", "Int64", "Double", "String"].map(dt => `<option value="${dt}" ${dtVal === dt ? 'selected' : ''}>${dt}</option>`).join("")}
+                </select>
+              </div>
+              <div class="field"><label>Value</label>
+                ${fakeDef && fakeDef.dataType === "Boolean"
+                  ? `<select class="mono" onchange="setRemoteTypedVal(${i}, this.value, 'Boolean')">
+                      <option value="true" ${step.value === true ? 'selected' : ''}>true</option>
+                      <option value="false" ${step.value === false ? 'selected' : ''}>false</option>
+                    </select>`
+                  : `<input class="mono" style="width:140px;" value="${esc(step.value ?? '')}" onchange="setRemoteTypedVal(${i}, this.value, '${esc(dtVal)}')" />`
+                }
+              </div>` : `
+              <div class="field"><label>Store As (optional)</label>
+                <input class="mono" style="width:110px;" value="${esc(step.storeAs || '')}" onchange="updateStep(${i}, 'storeAs', this.value)" />
+              </div>`}
+          `;
         } else if (step.op === "repeat") {
           fieldsHtml = `
             <div class="field"><label>Count</label>
@@ -831,7 +874,45 @@
       }).join("") || `<p style="color:var(--muted);">No steps yet. Click <strong>+ Add Step</strong> to build a sequence.</p>`;
     }
 
+    function setRemoteTarget(i, val) {
+      const st = getActiveSteps()[i];
+      if (val === "__custom__") {
+        delete st.server;
+        st.endpoint = st.endpoint || "opc.tcp://127.0.0.1:4841/freeopcua/server/";
+      } else {
+        st.server = val;
+        delete st.endpoint;
+      }
+      renderEditor();
+    }
+
+    function setRemoteTypedVal(i, raw, dt) {
+      const st = getActiveSteps()[i];
+      if (dt === "Boolean") st.value = raw === "true";
+      else if (dt === "Int32" || dt === "Int64") st.value = parseInt(raw, 10);
+      else if (dt === "Double") st.value = Number(raw);
+      else if (dt === "auto") {
+        if (raw === "true") st.value = true;
+        else if (raw === "false") st.value = false;
+        else if (raw !== "" && !Number.isNaN(Number(raw)) && /^-?\d+(\.\d+)?$/.test(raw.trim())) st.value = Number(raw);
+        else st.value = raw;
+      } else st.value = raw;
+      renderEditor();
+    }
+
     function defaultStep(op) {
+      if (op === "remoteWrite") {
+        const firstRs = Object.keys(remoteServers || {}).sort()[0] || "";
+        return firstRs
+          ? { op: "remoteWrite", server: firstRs, nodeId: "ns=2;s=Test.WritableCommand", dataType: "String", value: "CMD" }
+          : { op: "remoteWrite", endpoint: "opc.tcp://127.0.0.1:4841/freeopcua/server/", nodeId: "ns=2;s=Test.WritableCommand", dataType: "String", value: "CMD" };
+      }
+      if (op === "remoteRead") {
+        const firstRs = Object.keys(remoteServers || {}).sort()[0] || "";
+        return firstRs
+          ? { op: "remoteRead", server: firstRs, nodeId: "ns=2;s=Test.WritableCommand", storeAs: "remoteVal" }
+          : { op: "remoteRead", endpoint: "opc.tcp://127.0.0.1:4841/freeopcua/server/", nodeId: "ns=2;s=Test.WritableCommand", storeAs: "remoteVal" };
+      }
       if (op === "setPlug") {
         const firstEq = Object.keys(mapping.equipment || {}).sort().find(e => Object.keys(mapping.equipment[e]?.plugs || {}).length > 0) || "";
         const firstPlug = firstEq ? Object.keys(mapping.equipment[firstEq].plugs)[0] : "";

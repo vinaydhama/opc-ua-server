@@ -350,7 +350,12 @@ class SimulatorWebServer:
             # Allow validating an unsaved draft scenario document
             if isinstance(payload.get("document"), dict):
                 from .scenario_validator import ScenarioValidator
-                validator = ScenarioValidator(self.tag_store, self.engine.mapping, payload["document"])
+                validator = ScenarioValidator(
+                    self.tag_store,
+                    self.engine.mapping,
+                    payload["document"],
+                    remote_servers=self.engine.remote_servers,
+                )
                 res = validator.validate_scenario(str(payload["scenario"]), payload.get("args"))
                 if publish:
                     self.engine.set_focus(str(payload["scenario"]), res.affected_tags, res.affected_plugs)
@@ -490,6 +495,90 @@ class SimulatorWebServer:
         if method == "POST" and path == "/api/client-logs/clear":
             self.traffic_log.clear()
             await self._send_json(writer, 200, {"cleared": True})
+            return
+
+        # --- Remote OPC UA Client Server Profiles & Test/Write/Read APIs ---
+        if method == "GET" and path == "/api/remote-servers":
+            await self._send_json(writer, 200, {
+                "remoteServers": dict(self.engine.remote_servers),
+            })
+            return
+
+        if method == "POST" and path == "/api/remote-servers/test":
+            from .remote_opc_client import resolve_remote_target
+            payload = self._parse_json(body)
+            if not isinstance(payload, dict):
+                await self._send_json(writer, 400, {"error": "Expected JSON object"})
+                return
+            try:
+                ep, ns_uri, timeout_s = resolve_remote_target(
+                    self.engine.remote_servers,
+                    server_name=str(payload.get("server") or ""),
+                    endpoint=str(payload.get("endpoint") or ""),
+                    namespace_uri=str(payload.get("namespaceUri") or ""),
+                    timeout_seconds=float(payload["timeoutSeconds"]) if payload.get("timeoutSeconds") is not None else None,
+                )
+                res = await self.engine.remote_client.test_connection(
+                    ep, namespace_uri=ns_uri, timeout_seconds=timeout_s
+                )
+            except Exception as exc:
+                await self._send_json(writer, 400, {"ok": False, "error": str(exc)})
+                return
+            await self._send_json(writer, 200, res)
+            return
+
+        if method == "POST" and path == "/api/remote-servers/write":
+            from .remote_opc_client import resolve_remote_target
+            payload = self._parse_json(body)
+            if not isinstance(payload, dict) or not payload.get("nodeId") or "value" not in payload:
+                await self._send_json(writer, 400, {"error": "Required fields: nodeId, value (plus server or endpoint)"})
+                return
+            try:
+                ep, ns_uri, timeout_s = resolve_remote_target(
+                    self.engine.remote_servers,
+                    server_name=str(payload.get("server") or ""),
+                    endpoint=str(payload.get("endpoint") or ""),
+                    namespace_uri=str(payload.get("namespaceUri") or ""),
+                    timeout_seconds=float(payload["timeoutSeconds"]) if payload.get("timeoutSeconds") is not None else None,
+                )
+                res = await self.engine.remote_client.write_node(
+                    ep,
+                    str(payload["nodeId"]),
+                    payload["value"],
+                    payload.get("dataType"),
+                    namespace_uri=ns_uri,
+                    timeout_seconds=timeout_s,
+                )
+            except Exception as exc:
+                await self._send_json(writer, 400, {"ok": False, "error": str(exc)})
+                return
+            await self._send_json(writer, 200, {"ok": True, **res})
+            return
+
+        if method == "POST" and path == "/api/remote-servers/read":
+            from .remote_opc_client import resolve_remote_target
+            payload = self._parse_json(body)
+            if not isinstance(payload, dict) or not payload.get("nodeId"):
+                await self._send_json(writer, 400, {"error": "Required fields: nodeId (plus server or endpoint)"})
+                return
+            try:
+                ep, ns_uri, timeout_s = resolve_remote_target(
+                    self.engine.remote_servers,
+                    server_name=str(payload.get("server") or ""),
+                    endpoint=str(payload.get("endpoint") or ""),
+                    namespace_uri=str(payload.get("namespaceUri") or ""),
+                    timeout_seconds=float(payload["timeoutSeconds"]) if payload.get("timeoutSeconds") is not None else None,
+                )
+                res = await self.engine.remote_client.read_node(
+                    ep,
+                    str(payload["nodeId"]),
+                    namespace_uri=ns_uri,
+                    timeout_seconds=timeout_s,
+                )
+            except Exception as exc:
+                await self._send_json(writer, 400, {"ok": False, "error": str(exc)})
+                return
+            await self._send_json(writer, 200, {"ok": not res.get("isBadQuality"), **res})
             return
 
         # --- Settings & Import APIs ---
