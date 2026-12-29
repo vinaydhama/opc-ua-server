@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Client Traffic Log — OPC UA HMI Simulator</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --surface: #171e26;
+      --surface-2: #1f2933;
+      --border: #2d3b4a;
+      --text: #e6edf3;
+      --muted: #8b9bb0;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --green: #10b981;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--border);
+      gap: 12px; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .badge {
+      padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      text-transform: uppercase; letter-spacing: .04em; background: #263241; color: var(--muted);
+    }
+    .badge.live { background: rgba(16,185,129,.18); color: #6ee7b7; }
+    .badge.paused { background: rgba(245,158,11,.18); color: #fcd34d; }
+    main { padding: 14px 20px 30px; display: grid; gap: 12px; }
+    .kpis { display: flex; gap: 10px; flex-wrap: wrap; }
+    .kpi {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 7px;
+      padding: 9px 14px; min-width: 130px;
+    }
+    .kpi .lbl { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    .kpi .val { font-family: var(--mono); font-size: 18px; font-weight: 700; margin-top: 2px; }
+    .kpi.bad .val { color: #f87171; }
+    .kpi.warn .val { color: #fbbf24; }
+    .kpi.good .val { color: #34d399; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px;
+    }
+    .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .spacer { flex: 1; }
+    input, select {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 5px; padding: 6px 9px; font-size: 12px; font-family: inherit;
+    }
+    input.mono, select.mono { font-family: var(--mono); }
+    .btn {
+      padding: 6px 12px; border-radius: 5px; border: 1px solid var(--border);
+      background: var(--surface-2); color: var(--text); cursor: pointer; font-size: 12px; font-weight: 500;
+      text-decoration: none; display: inline-flex; align-items: center; gap: 5px;
+    }
+    .btn:hover { background: #293645; }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn.primary:hover { background: var(--accent-hover); }
+    .btn.warn { background: var(--amber); border-color: var(--amber); color: #1c1303; font-weight: 600; }
+    .btn.danger { background: var(--red); border-color: var(--red); color: #fff; }
+    .table-wrap { overflow: auto; max-height: calc(100vh - 280px); min-height: 260px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td {
+      padding: 7px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top;
+    }
+    th {
+      position: sticky; top: 0; background: #131a21; color: var(--muted); font-size: 10.5px;
+      text-transform: uppercase; letter-spacing: .04em; z-index: 2;
+    }
+    tbody tr.data-row { cursor: pointer; }
+    tbody tr.data-row:hover { background: rgba(59,130,246,.08); }
+    tbody tr.bad-row { background: rgba(239,68,68,.09); }
+    tbody tr.bad-row:hover { background: rgba(239,68,68,.16); }
+    tbody tr.unavail-row { background: rgba(245,158,11,.09); }
+    tbody tr.unavail-row:hover { background: rgba(245,158,11,.16); }
+    .detail-row td { background: #0b0f14; padding: 10px 14px; }
+    pre.json {
+      margin: 0; font-family: var(--mono); font-size: 11px; color: #dbeafe;
+      white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto;
+    }
+    .mono { font-family: var(--mono); }
+    .muted { color: var(--muted); font-size: 11px; }
+    .pill {
+      display: inline-block; padding: 2px 7px; border-radius: 4px; font-family: var(--mono);
+      font-size: 10.5px; font-weight: 700;
+    }
+    .q-good { background: rgba(16,185,129,.18); color: #6ee7b7; }
+    .q-bad { background: rgba(239,68,68,.22); color: #fca5a5; }
+    .q-unc { background: rgba(245,158,11,.22); color: #fde68a; }
+    .op-read { color: #93c5fd; }
+    .op-write { color: #fcd34d; }
+    .op-sub { color: #c4b5fd; }
+    .op-conn { color: #6ee7b7; }
+    .op-disc { color: #9ca3af; }
+    .chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; }
+    .toast {
+      position: fixed; bottom: 16px; right: 16px; background: #1e293b; border: 1px solid var(--accent);
+      color: var(--text); padding: 8px 13px; border-radius: 6px; font-size: 12px; display: none; z-index: 100;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>OPC UA Client Traffic Log</h1>
+      <span id="feedBadge" class="badge live">LIVE</span>
+      <span id="logFileLabel" class="muted mono"></span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <a class="btn" href="/">← Step Editor</a>
+      <a class="btn" href="/live-tags" target="opc_live_tags">↗ Live Tags</a>
+      <a class="btn" href="/settings">⚙ Settings &amp; API</a>
+    </div>
+  </header>
+
+  <main>
+    <div class="kpis">
+      <div class="kpi"><div class="lbl">Total Events</div><div class="val" id="kTotal">0</div></div>
+      <div class="kpi good"><div class="lbl">Good Quality</div><div class="val" id="kGood">0</div></div>
+      <div class="kpi bad"><div class="lbl">Bad Quality</div><div class="val" id="kBad">0</div></div>
+      <div class="kpi warn"><div class="lbl">Unavailable Tags</div><div class="val" id="kUnavail">0</div></div>
+      <div class="kpi"><div class="lbl">Active / Seen Clients</div><div class="val" id="kClients">0 / 0</div></div>
+    </div>
+
+    <div class="card">
+      <div class="toolbar">
+        <select id="clientFilter" class="mono" onchange="reloadFull()" style="max-width:250px;">
+          <option value="">All Clients</option>
+        </select>
+        <select id="opFilter" onchange="reloadFull()">
+          <option value="">All Ops</option>
+          <option value="Read">Read</option>
+          <option value="Write">Write</option>
+          <option value="Subscribe">Subscribe</option>
+          <option value="Connect">Connect</option>
+          <option value="Disconnect">Disconnect</option>
+        </select>
+        <select id="qualityFilter" onchange="reloadFull()">
+          <option value="">All Quality</option>
+          <option value="bad">Bad Quality Only</option>
+          <option value="unavailable">Unavailable Tags Only</option>
+          <option value="good">Good Only</option>
+          <option value="uncertain">Uncertain Only</option>
+        </select>
+        <input id="searchBox" placeholder="Filter NodeId, plug, client, status..." style="width:230px;" oninput="reloadFullDebounced()" />
+        <label class="chk"><input id="valueOnlyChk" type="checkbox" onchange="reloadFull()" /> Value attr only</label>
+        <label class="chk"><input id="autoScrollChk" type="checkbox" checked /> Auto-scroll</label>
+        <span class="spacer"></span>
+        <button class="btn warn" id="pauseBtn" onclick="togglePause()">⏸ Pause Feed</button>
+        <button class="btn danger" onclick="clearLogs()">Clear</button>
+        <button class="btn primary" onclick="downloadJson(false)" title="Download filtered log entries as JSON">⬇ Download JSON</button>
+        <button class="btn" onclick="downloadJson(true)" title="Download all buffered log entries as JSON">⬇ All JSON</button>
+      </div>
+    </div>
+
+    <div class="card" style="padding:0;">
+      <div class="table-wrap" id="tableWrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:92px;">Time (UTC)</th>
+              <th style="width:210px;">Client ID</th>
+              <th style="width:82px;">Op</th>
+              <th>Plug / NodeId</th>
+              <th style="width:140px;">Request</th>
+              <th style="width:160px;">Response / Value</th>
+              <th style="width:165px;">Quality / Status</th>
+              <th style="width:65px;">ms</th>
+            </tr>
+          </thead>
+          <tbody id="logsBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    const MAX_DOM_ROWS = 400;
+    let entries = [];
+    let lastSeq = 0;
+    let paused = false;
+    let expandedSeq = null;
+    let knownClientsKey = "";
+    let debounceTimer = null;
+
+    function esc(v) {
+      return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function toast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      clearTimeout(window._t);
+      window._t = setTimeout(() => el.style.display = "none", 2500);
+    }
+
+    function currentFilterParams(includeSince) {
+      const p = new URLSearchParams();
+      const cid = document.getElementById("clientFilter").value;
+      const op = document.getElementById("opFilter").value;
+      const q = document.getElementById("qualityFilter").value;
+      const s = document.getElementById("searchBox").value.trim();
+      const vo = document.getElementById("valueOnlyChk").checked;
+      if (includeSince && lastSeq > 0) p.set("sinceSeq", String(lastSeq));
+      if (cid) p.set("clientId", cid);
+      if (op) p.set("op", op);
+      if (q) p.set("quality", q);
+      if (s) p.set("search", s);
+      if (vo) p.set("valueOnly", "1");
+      return p;
+    }
+
+    function opClass(op) {
+      const k = String(op || "").toLowerCase();
+      if (k === "read") return "op-read";
+      if (k === "write") return "op-write";
+      if (k === "subscribe") return "op-sub";
+      if (k === "connect") return "op-conn";
+      return "op-disc";
+    }
+
+    function qualityClass(q) {
+      if (q === "Good") return "q-good";
+      if (q === "Bad") return "q-bad";
+      return "q-unc";
+    }
+
+    function fmtTime(iso) {
+      const idx = String(iso || "").indexOf("T");
+      return idx >= 0 ? iso.slice(idx + 1, idx + 13) : iso;
+    }
+
+    function toggleExpand(seq) {
+      expandedSeq = expandedSeq === seq ? null : seq;
+      renderRows();
+    }
+
+    function syncClients(clients) {
+      const key = clients.map(c => `${c.clientId}:${c.connected ? 1 : 0}`).join("|");
+      if (key === knownClientsKey) return;
+      knownClientsKey = key;
+      const sel = document.getElementById("clientFilter");
+      const cur = sel.value;
+      sel.innerHTML = `<option value="">All Clients (${clients.length})</option>` +
+        clients.map(c =>
+          `<option value="${esc(c.clientId)}">${c.connected ? "● " : "○ "}${esc(c.clientId)} [${c.requestCount || 0}]</option>`
+        ).join("");
+      sel.value = clients.some(c => c.clientId === cur) ? cur : "";
+    }
+
+    function updateStats(data) {
+      const st = data.stats || {};
+      document.getElementById("kTotal").textContent = st.total ?? 0;
+      document.getElementById("kGood").textContent = st.good ?? 0;
+      document.getElementById("kBad").textContent = st.bad ?? 0;
+      document.getElementById("kUnavail").textContent = st.unavailable ?? 0;
+      document.getElementById("kClients").textContent = `${st.activeClients ?? 0} / ${st.seenClients ?? 0}`;
+      document.getElementById("logFileLabel").textContent = data.logFile ? `File: ${data.logFile}` : "";
+      syncClients(data.clients || []);
+    }
+
+    function renderRows() {
+      const tbody = document.getElementById("logsBody");
+      const visible = entries.length > MAX_DOM_ROWS ? entries.slice(-MAX_DOM_ROWS) : entries;
+      if (!visible.length) {
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:26px;">Waiting for OPC UA client requests... Connect UaExpert or any OPC UA client to <code>opc.tcp://127.0.0.1:4840/freeopcua/server/</code></td></tr>`;
+        return;
+      }
+
+      const rows = visible.map(e => {
+        const cls = !e.tagAvailable ? "unavail-row" : (e.isBadQuality ? "bad-row" : "");
+        const plugLine = e.equipment && e.property
+          ? `${e.equipment}.${e.property}`
+          : (e.tagId || e.nodeId || "—");
+        const reqText = e.op === "Write"
+          ? `val=${JSON.stringify(e.requestedValue)}`
+          : (e.op === "Subscribe"
+              ? `${e.request?.samplingIntervalMs ?? 0} ms`
+              : (e.attribute || "—"));
+        const respText = !e.tagAvailable
+          ? "UNAVAILABLE"
+          : (e.op === "Read" || e.op === "Write"
+              ? (e.isBadQuality ? "REJECTED" : JSON.stringify(e.value))
+              : (e.op === "Subscribe" ? `itemId=${e.response?.monitoredItemId ?? "-"}` : (e.response?.reason || "OK")));
+        const mainHtml = `
+          <tr class="data-row ${cls}" onclick="toggleExpand(${e.seq})">
+            <td class="mono muted">${esc(fmtTime(e.timestamp))}</td>
+            <td class="mono" style="font-size:11px;word-break:break-word;">${esc(e.clientId)}</td>
+            <td class="mono ${opClass(e.op)}" style="font-weight:700;">${esc(e.op)}</td>
+            <td class="mono">
+              <div>${esc(plugLine)}</div>
+              ${e.nodeId && e.nodeId !== plugLine ? `<div class="muted" style="font-size:10px;">${esc(e.nodeId)}</div>` : ""}
+              ${e.opcUaRelativePath ? `<div class="muted" style="font-size:10px;opacity:.85;">${esc(e.opcUaRelativePath)}</div>` : ""}
+            </td>
+            <td class="mono" style="font-size:11px;">${esc(reqText)}</td>
+            <td class="mono" style="font-size:11px;font-weight:${e.isBadQuality ? '700' : '400'};">${esc(respText)}</td>
+            <td><span class="pill ${qualityClass(e.quality)}">${esc(e.quality)} · ${esc(e.statusCode)}</span></td>
+            <td class="mono muted">${e.durationMs ?? 0}</td>
+          </tr>
+        `;
+        if (expandedSeq === e.seq) {
+          return mainHtml + `<tr class="detail-row"><td colspan="8"><pre class="json">${esc(JSON.stringify(e, null, 2))}</pre></td></tr>`;
+        }
+        return mainHtml;
+      }).join("");
+
+      const wrap = document.getElementById("tableWrap");
+      const nearBottom = (wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight) < 80;
+      tbody.innerHTML = rows;
+      if (document.getElementById("autoScrollChk").checked && nearBottom) {
+        wrap.scrollTop = wrap.scrollHeight;
+      }
+    }
+
+    async function poll(fullReload = false) {
+      if (paused && !fullReload) return;
+      try {
+        const params = currentFilterParams(!fullReload);
+        if (fullReload) params.set("limit", "400");
+        const res = await fetch(`/api/client-logs?${params.toString()}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        updateStats(data);
+        if (fullReload || lastSeq === 0) {
+          entries = data.entries || [];
+        } else if ((data.entries || []).length > 0) {
+          entries = entries.concat(data.entries);
+          if (entries.length > 2000) entries = entries.slice(-2000);
+        }
+        lastSeq = data.nextSeq ?? lastSeq;
+        renderRows();
+      } catch (_) {}
+    }
+
+    function reloadFull() {
+      lastSeq = 0;
+      poll(true);
+    }
+
+    function reloadFullDebounced() {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(reloadFull, 180);
+    }
+
+    function togglePause() {
+      paused = !paused;
+      const btn = document.getElementById("pauseBtn");
+      const badge = document.getElementById("feedBadge");
+      btn.textContent = paused ? "▶ Resume Feed" : "⏸ Pause Feed";
+      badge.textContent = paused ? "PAUSED" : "LIVE";
+      badge.className = "badge " + (paused ? "paused" : "live");
+      if (!paused) poll(false);
+    }
+
+    async function clearLogs() {
+      await fetch("/api/client-logs/clear", { method: "POST" });
+      entries = [];
+      lastSeq = 0;
+      expandedSeq = null;
+      await poll(true);
+      toast("Client traffic log cleared");
+    }
+
+    function downloadJson(allEntries) {
+      const p = allEntries ? new URLSearchParams() : currentFilterParams(false);
+      const a = document.createElement("a");
+      a.href = `/api/client-logs/export?${p.toString()}`;
+      a.download = "";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast(allEntries ? "Downloading full JSON log..." : "Downloading filtered JSON log...");
+    }
+
+    poll(true);
+    setInterval(() => poll(false), 750);
+  </script>
+</body>
+</html>

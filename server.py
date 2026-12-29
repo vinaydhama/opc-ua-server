@@ -19,6 +19,7 @@ import signal
 from pathlib import Path
 from typing import Any
 
+from simulator.client_traffic_log import ClientTrafficLog
 from simulator.da_adapter import export_da_proxy_map
 from simulator.opc_server import OpcUaSimulatorServer
 from simulator.runtime import SimulatorRuntime, apply_log_level, resolve_path
@@ -57,6 +58,7 @@ async def run_simulator(
     base_mapping = load_project_mapping(mapping_path) if mapping_path.exists() else {"equipment": {}, "routes": {}}
     mapping = tag_store.merge_equipment_mapping(base_mapping)
     scenario_doc = load_scenario_file(scenarios_path)
+    traffic_log = ClientTrafficLog(log_dir=log_dir)
 
     opc_server = OpcUaSimulatorServer(
         tag_store=tag_store,
@@ -64,6 +66,7 @@ async def run_simulator(
         server_name=config.get("server_name", "OPC UA HMI Test Simulator"),
         application_uri=config.get("application_uri", "urn:opcua:hmi-simulator:server"),
         namespace_uri=config.get("namespace_uri", "urn:opcua:hmi-simulator"),
+        traffic_log=traffic_log,
     )
     await opc_server.init()
 
@@ -84,6 +87,7 @@ async def run_simulator(
         scenario_doc=scenario_doc,
         opc_server=opc_server,
         engine=engine,
+        traffic_log=traffic_log,
     )
 
     web_server: SimulatorWebServer | None = None
@@ -101,6 +105,7 @@ async def run_simulator(
             namespace_uri=config.get("namespace_uri", "urn:opcua:hmi-simulator"),
             get_namespace_index=lambda: runtime.opc_server.ns_idx,
             runtime=runtime,
+            traffic_log=traffic_log,
         )
         runtime.web_server = web_server
 
@@ -130,6 +135,7 @@ async def run_simulator(
     LOGGER.info("OPC UA Endpoint : %s (ns=%d)", config["endpoint"], runtime.opc_server.ns_idx)
     if web_server is not None:
         LOGGER.info("No-Code Editor  : http://%s:%d", web_server.host, web_server.port)
+        LOGGER.info("Client Traffic  : http://%s:%d/client-logs", web_server.host, web_server.port)
         LOGGER.info("Settings Page   : http://%s:%d/settings", web_server.host, web_server.port)
         LOGGER.info("External API    : POST http://%s:%d/api/external/execute", web_server.host, web_server.port)
     LOGGER.info("Tags Loaded     : %d (%s)", len(tag_store.list_defs()), tags_path.name)

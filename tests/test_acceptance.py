@@ -835,5 +835,126 @@ class TestSettingsAndExternalApi(unittest.IsolatedAsyncioTestCase):
                 await runtime.opc_server.stop()
 
 
+class TestClientTrafficLogAndBadQuality(unittest.IsolatedAsyncioTestCase):
+    async def test_client_id_logging_bad_quality_and_json_export(self) -> None:
+        from simulator.client_traffic_log import ClientTrafficLog
+
+        with tempfile.TemporaryDirectory() as td:
+            log_dir = Path(td)
+            store = TagStore.from_json_file(V2_TAGS_PATH)
+            mapping = store.merge_equipment_mapping(load_project_mapping(MAPPING_PATH))
+            doc = load_scenario_file(V2_SCENARIOS_PATH)
+            traffic_log = ClientTrafficLog(log_dir=log_dir)
+
+            opc_port = 48443
+            web_port = 18084
+            endpoint = f"opc.tcp://127.0.0.1:{opc_port}/freeopcua/server/"
+            ns_uri = "urn:opcua:hmi-traffic-test"
+            opc = OpcUaSimulatorServer(
+                store, endpoint, "Traffic Test Sim", "urn:opcua:traffictest", ns_uri, traffic_log=traffic_log
+            )
+            await opc.init()
+            engine = ScenarioEngine(store, mapping, doc, log_dir=log_dir, time_scale=0.01)
+            web = SimulatorWebServer(
+                "127.0.0.1", web_port, BASE_DIR / "web", store, engine, V2_SCENARIOS_PATH,
+                endpoint, ns_uri, lambda: opc.ns_idx, traffic_log=traffic_log,
+            )
+            await opc.start()
+            await web.start()
+
+            try:
+                # Connect two distinct clients with different session names
+                c1 = Client(url=endpoint)
+                c1.name = "HMI_Client_Alpha"
+                c1.description = "HMI_Client_Alpha"
+                c1.application_uri = "urn:hmi:alpha"
+                async with c1:
+                    ns_idx = await c1.get_namespace_index(ns_uri)
+                    good_node = c1.get_node(ua.NodeId("Points.ADV_01_ORY.PointPositionStatus", ns_idx))
+                    self.assertEqual(await good_node.read_value(), 0)
+
+                    # Read unavailable/unknown tag -> server must reply BadNodeIdUnknown
+                    missing_node = c1.get_node(ua.NodeId("Points.NO_SUCH_POINT.PointPositionStatus", ns_idx))
+                    dv_missing = await missing_node.read_data_value(raise_on_bad_status=False)
+                    self.assertTrue(dv_missing.StatusCode.is_bad())
+                    self.assertEqual(dv_missing.StatusCode.name, "BadNodeIdUnknown")
+
+                    # Attempt write on read-only tag -> BadNotWritable
+                    with self.assertRaises(ua.UaStatusCodeError):
+                        await good_node.write_value(1, ua.VariantType.Int32)
+
+                c2 = Client(url=endpoint)
+                c2.name = "HMI_Client_Beta"
+                c2.description = "HMI_Client_Beta"
+                c2.application_uri = "urn:hmi:beta"
+                async with c2:
+                    ns_idx = await c2.get_namespace_index(ns_uri)
+                    sub = await c2.create_subscription(100, type("H", (), {"datachange_notification": lambda *a: None})())
+                    missing_sub = c2.get_node(ua.NodeId("Signals.MISSING_SIG.SignalState", ns_idx))
+                    with self.assertRaises(ua.uaerrors.BadNodeIdUnknown):
+                        await sub.subscribe_data_change(missing_sub, queuesize=1)
+
+                base = f"http://127.0.0.1:{web_port}"
+
+                # 1. Live viewer HTML page served
+                def _raw_get(url: str) -> tuple[int, dict[str, str], bytes]:
+                    with urllib.request.urlopen(url, timeout=10) as resp:
+                        return resp.status, dict(resp.headers), resp.read()
+
+                code, _hdrs, html_bytes = await asyncio.to_thread(_raw_get, f"{base}/client-logs")
+                self.assertEqual(code, 200)
+                self.assertIn("OPC UA Client Traffic Log", html_bytes.decode("utf-8"))
+
+                # 2. Query all traffic logs & verify both client IDs recorded
+                code, all_logs = await asyncio.to_thread(_http_req, f"{base}/api/client-logs")
+                self.assertEqual(code, 200)
+                client_ids = [c["clientId"] for c in all_logs["clients"]]
+                self.assertTrue(any("HMI_Client_Alpha" in cid for cid in client_ids), f"Missing Alpha in {client_ids}")
+                self.assertTrue(any("HMI_Client_Beta" in cid for cid in client_ids), f"Missing Beta in {client_ids}")
+                self.assertGreaterEqual(all_logs["stats"]["bad"], 2)
+                self.assertGreaterEqual(all_logs["stats"]["unavailable"], 1)
+
+                # 3. Filter bad quality only and unavailable tags only
+                code, unavail = await asyncio.to_thread(_http_req, f"{base}/api/client-logs?quality=unavailable")
+                self.assertEqual(code, 200)
+                self.assertTrue(any(e["nodeId"].endswith("NO_SUCH_POINT.PointPositionStatus") and e["statusCode"] == "BadNodeIdUnknown" for e in unavail["entries"]))
+
+                # 4. Filter by clientId for Alpha Read only
+                alpha_id = next(cid for cid in client_ids if "HMI_Client_Alpha" in cid)
+                from urllib.parse import quote
+                code, alpha_reads = await asyncio.to_thread(
+                    _http_req, f"{base}/api/client-logs?clientId={quote(alpha_id)}&op=Read"
+                )
+                self.assertEqual(code, 200)
+                self.assertTrue(all(e["clientId"] == alpha_id and e["op"] == "Read" for e in alpha_reads["entries"]))
+                self.assertTrue(any(e["quality"] == "Good" and e["value"] == 0 for e in alpha_reads["entries"]))
+                self.assertTrue(any(e["quality"] == "Bad" and e["statusCode"] == "BadNodeIdUnknown" for e in alpha_reads["entries"]))
+
+                # 5. Export downloadable JSON
+                code, hdrs, export_bytes = await asyncio.to_thread(_raw_get, f"{base}/api/client-logs/export?quality=bad")
+                self.assertEqual(code, 200)
+                self.assertIn("attachment", hdrs.get("Content-Disposition", ""))
+                exported = json.loads(export_bytes.decode("utf-8"))
+                self.assertEqual(exported["format"], "opcua-client-traffic-log")
+                self.assertGreaterEqual(len(exported["entries"]), 2)
+                self.assertTrue(all(e["isBadQuality"] for e in exported["entries"]))
+
+                # 6. Verify JSONL persistence on disk
+                jsonl_file = log_dir / "opcua_client_traffic.jsonl"
+                self.assertTrue(jsonl_file.exists())
+                lines = [json.loads(line) for line in jsonl_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+                self.assertGreaterEqual(len(lines), 4)
+
+                # 7. Clear endpoint works
+                code, cleared = await asyncio.to_thread(_http_req, f"{base}/api/client-logs/clear", "POST")
+                self.assertEqual(code, 200)
+                self.assertTrue(cleared["cleared"])
+                code, after = await asyncio.to_thread(_http_req, f"{base}/api/client-logs")
+                self.assertEqual(len(after["entries"]), 0)
+            finally:
+                await web.stop()
+                await opc.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

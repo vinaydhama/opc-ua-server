@@ -4,17 +4,307 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Any
 
 from asyncua import Server, ua
 from asyncua.common.methods import uamethod
 from asyncua.common.node import Node
+from asyncua.server.internal_session import InternalSession, SessionCloseReason
+from asyncua.crypto.permission_rules import User, UserRole
 
+from .client_traffic_log import ClientTrafficLog, classify_quality
 from .models import TagDef, values_equal
 from .tag_store import TagStore
 
 LOGGER = logging.getLogger("opcua_sim.opcua")
+
+
+def _format_peer(name: Any) -> str:
+    if isinstance(name, tuple) and len(name) >= 2:
+        return f"{name[0]}:{name[1]}"
+    return str(name or "")
+
+
+def _attr_name(attr_id: Any) -> str:
+    try:
+        return ua.AttributeIds(attr_id).name
+    except Exception:
+        return str(attr_id)
+
+
+def _status_info(sc: ua.StatusCode | None) -> tuple[str, str, bool, bool]:
+    if sc is None:
+        return "Good", "Good", True, False
+    try:
+        name = str(sc.name or "")
+    except Exception:
+        name = f"0x{int(sc.value):08X}"
+    is_good = bool(sc.is_good())
+    is_bad = bool(sc.is_bad())
+    quality = classify_quality(name, is_good=is_good, is_bad=is_bad)
+    return name, quality, is_good, is_bad
+
+
+def _make_logging_session_class(tag_store: TagStore, traffic_log: ClientTrafficLog) -> type[InternalSession]:
+    """Build an InternalSession subclass that logs external client requests/responses."""
+
+    class _TrafficLoggingSession(InternalSession):
+        def _peer_str(self) -> str:
+            return _format_peer(self.name)
+
+        def _client_id(self) -> str:
+            if getattr(self, "_cached_client_id", ""):
+                return self._cached_client_id
+            peer = self._peer_str()
+            app_name = getattr(self, "_client_app_name", "") or ""
+            sess_name = getattr(self, "_client_session_name", "") or ""
+            app_uri = self.client_application_uri or ""
+            sid = self.session_id.to_string()
+            label = sess_name or app_name or app_uri or f"session-{sid}"
+            if peer:
+                cid = f"{label} ({peer})"
+            else:
+                cid = f"{label} [{sid}]"
+            self._cached_client_id = cid
+            return cid
+
+        def _tag_meta(self, node_id: ua.NodeId) -> tuple[str, str, str, str, bool]:
+            ident = str(node_id.Identifier) if node_id.Identifier is not None else ""
+            if tag_store.has_tag(ident):
+                tdef = tag_store.get_def(ident)
+                return tdef.id, tdef.equipment, tdef.property_key, tdef.opcua_relative_path, True
+            return ident, "", "", "", False
+
+        async def create_session(
+            self, parameters: ua.CreateSessionParameters, sockname: Any = None
+        ) -> ua.CreateSessionResult:
+            res = await super().create_session(parameters, sockname=sockname)
+            if self.external:
+                self._client_session_name = str(parameters.SessionName or "").strip()
+                app_desc = parameters.ClientDescription
+                self._client_app_name = str(
+                    (app_desc.ApplicationName.Text if app_desc and app_desc.ApplicationName else "") or ""
+                ).strip()
+                self._cached_client_id = ""
+                cid = self._client_id()
+                peer = self._peer_str()
+                sid = self.session_id.to_string()
+                uri = str(self.client_application_uri or "")
+                traffic_log.register_client(
+                    cid,
+                    session_id=sid,
+                    session_name=self._client_session_name,
+                    client_name=self._client_app_name,
+                    client_app_uri=uri,
+                    peer=peer,
+                    connected=True,
+                )
+                traffic_log.record(
+                    client_id=cid,
+                    op="Connect",
+                    request_data={
+                        "sessionName": self._client_session_name,
+                        "applicationName": self._client_app_name,
+                        "applicationUri": uri,
+                        "endpointUrl": str(parameters.EndpointUrl or ""),
+                    },
+                    response_data={"sessionId": sid, "statusCode": "Good"},
+                    status_code="Good",
+                    quality="Good",
+                    tag_available=True,
+                    message=f"Client connected ({cid})",
+                    session_id=sid,
+                    peer=peer,
+                    client_app_uri=uri,
+                )
+            return res
+
+        async def close_session(
+            self, delete_subs: bool = True, reason: SessionCloseReason = SessionCloseReason.NORMAL
+        ) -> None:
+            if self.external:
+                cid = self._client_id()
+                traffic_log.mark_client_disconnected(cid)
+                traffic_log.record(
+                    client_id=cid,
+                    op="Disconnect",
+                    request_data={"deleteSubscriptions": delete_subs},
+                    response_data={"reason": str(reason.name if hasattr(reason, "name") else reason)},
+                    status_code="Good",
+                    quality="Good",
+                    tag_available=True,
+                    message=f"Client disconnected ({cid})",
+                    session_id=self.session_id.to_string(),
+                    peer=self._peer_str(),
+                    client_app_uri=str(self.client_application_uri or ""),
+                )
+            await super().close_session(delete_subs=delete_subs, reason=reason)
+
+        async def read(self, parameters: ua.ReadParameters) -> list[ua.DataValue]:
+            t0 = time.monotonic()
+            results = await super().read(parameters)
+            if not self.external:
+                return results
+            # Ensure unavailable nodes explicitly carry BadNodeIdUnknown quality
+            normalized: list[ua.DataValue] = []
+            for rv, dv in zip(parameters.NodesToRead, results):
+                sc_name, quality, _good, is_bad = _status_info(dv.StatusCode)
+                if sc_name == "BadNodeIdUnknown" and not is_bad:
+                    dv = ua.DataValue(StatusCode=ua.StatusCode(ua.StatusCodes.BadNodeIdUnknown))
+                normalized.append(dv)
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            cid = self._client_id()
+            sid = self.session_id.to_string()
+            peer = self._peer_str()
+            uri = str(self.client_application_uri or "")
+            per_item_ms = elapsed_ms / max(1, len(parameters.NodesToRead))
+            for rv, dv in zip(parameters.NodesToRead, normalized):
+                nid_str = rv.NodeId.to_string()
+                attr = _attr_name(rv.AttributeId)
+                sc_name, quality, _good, is_bad = _status_info(dv.StatusCode)
+                tag_id, eq, prop, rel_path, known_tag = self._tag_meta(rv.NodeId)
+                tag_available = sc_name != "BadNodeIdUnknown"
+                val = dv.Value.Value if (dv.Value is not None and not is_bad) else None
+                msg = (
+                    f"Read {nid_str} [{attr}] -> {val!r} ({sc_name})"
+                    if tag_available and not is_bad
+                    else (
+                        f"Unavailable tag requested: {nid_str} [{attr}] -> BadQuality ({sc_name})"
+                        if not tag_available
+                        else f"Read {nid_str} [{attr}] -> {sc_name}"
+                    )
+                )
+                traffic_log.record(
+                    client_id=cid,
+                    op="Read",
+                    node_id=nid_str,
+                    tag_id=tag_id,
+                    equipment=eq,
+                    property_key=prop,
+                    opcua_relative_path=rel_path,
+                    attribute=attr,
+                    request_data={"nodeId": nid_str, "attribute": attr, "indexRange": rv.IndexRange or ""},
+                    response_data={"value": val, "statusCode": sc_name, "quality": quality},
+                    value=val,
+                    status_code=sc_name,
+                    quality=quality,
+                    tag_available=tag_available,
+                    duration_ms=per_item_ms,
+                    message=msg,
+                    session_id=sid,
+                    peer=peer,
+                    client_app_uri=uri,
+                )
+            return normalized
+
+        async def write(self, parameters: ua.WriteParameters) -> list[ua.StatusCode]:
+            t0 = time.monotonic()
+            results = await super().write(parameters)
+            if not self.external:
+                return results
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            cid = self._client_id()
+            sid = self.session_id.to_string()
+            peer = self._peer_str()
+            uri = str(self.client_application_uri or "")
+            per_item_ms = elapsed_ms / max(1, len(parameters.NodesToWrite))
+            for wv, sc in zip(parameters.NodesToWrite, results):
+                nid_str = wv.NodeId.to_string()
+                attr = _attr_name(wv.AttributeId)
+                sc_name, quality, _good, is_bad = _status_info(sc)
+                tag_id, eq, prop, rel_path, _known = self._tag_meta(wv.NodeId)
+                tag_available = sc_name != "BadNodeIdUnknown"
+                req_val = wv.Value.Value.Value if (wv.Value is not None and wv.Value.Value is not None) else None
+                msg = (
+                    f"Write {nid_str} [{attr}] = {req_val!r} -> {sc_name}"
+                    if tag_available
+                    else f"Write to unavailable tag: {nid_str} = {req_val!r} -> BadQuality ({sc_name})"
+                )
+                traffic_log.record(
+                    client_id=cid,
+                    op="Write",
+                    node_id=nid_str,
+                    tag_id=tag_id,
+                    equipment=eq,
+                    property_key=prop,
+                    opcua_relative_path=rel_path,
+                    attribute=attr,
+                    request_data={"nodeId": nid_str, "attribute": attr, "value": req_val},
+                    response_data={"statusCode": sc_name, "quality": quality},
+                    requested_value=req_val,
+                    value=req_val if not is_bad else None,
+                    status_code=sc_name,
+                    quality=quality,
+                    tag_available=tag_available,
+                    duration_ms=per_item_ms,
+                    message=msg,
+                    session_id=sid,
+                    peer=peer,
+                    client_app_uri=uri,
+                )
+            return results
+
+        async def create_monitored_items(
+            self, parameters: ua.CreateMonitoredItemsParameters
+        ) -> list[ua.MonitoredItemCreateResult]:
+            t0 = time.monotonic()
+            results = await super().create_monitored_items(parameters)
+            if not self.external:
+                return results
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            cid = self._client_id()
+            sid = self.session_id.to_string()
+            peer = self._peer_str()
+            uri = str(self.client_application_uri or "")
+            per_item_ms = elapsed_ms / max(1, len(parameters.ItemsToCreate))
+            for item_req, item_res in zip(parameters.ItemsToCreate, results):
+                nid = item_req.ItemToMonitor.NodeId
+                nid_str = nid.to_string()
+                attr = _attr_name(item_req.ItemToMonitor.AttributeId)
+                sc_name, quality, _good, is_bad = _status_info(item_res.StatusCode)
+                tag_id, eq, prop, rel_path, _known = self._tag_meta(nid)
+                tag_available = sc_name != "BadNodeIdUnknown"
+                samp = float(item_req.RequestedParameters.SamplingInterval or 0)
+                msg = (
+                    f"Subscribe {nid_str} [{attr}] ({samp:.0f} ms) -> {sc_name}"
+                    if tag_available
+                    else f"Subscribe unavailable tag: {nid_str} [{attr}] -> BadQuality ({sc_name})"
+                )
+                traffic_log.record(
+                    client_id=cid,
+                    op="Subscribe",
+                    node_id=nid_str,
+                    tag_id=tag_id,
+                    equipment=eq,
+                    property_key=prop,
+                    opcua_relative_path=rel_path,
+                    attribute=attr,
+                    request_data={
+                        "nodeId": nid_str,
+                        "attribute": attr,
+                        "subscriptionId": int(parameters.SubscriptionId),
+                        "samplingIntervalMs": samp,
+                    },
+                    response_data={
+                        "monitoredItemId": int(item_res.MonitoredItemId),
+                        "revisedSamplingIntervalMs": float(item_res.RevisedSamplingInterval or 0),
+                        "statusCode": sc_name,
+                        "quality": quality,
+                    },
+                    status_code=sc_name,
+                    quality=quality,
+                    tag_available=tag_available,
+                    duration_ms=per_item_ms,
+                    message=msg,
+                    session_id=sid,
+                    peer=peer,
+                    client_app_uri=uri,
+                )
+            return results
+
+    return _TrafficLoggingSession
 
 VARIANT_TYPE_MAP: dict[str, ua.VariantType] = {
     "Boolean": ua.VariantType.Boolean,
@@ -70,12 +360,14 @@ class OpcUaSimulatorServer:
         server_name: str,
         application_uri: str,
         namespace_uri: str,
+        traffic_log: ClientTrafficLog | None = None,
     ) -> None:
         self.tag_store = tag_store
         self.endpoint = endpoint
         self.server_name = server_name
         self.application_uri = application_uri
         self.namespace_uri = namespace_uri
+        self.traffic_log = traffic_log or ClientTrafficLog()
 
         self.server = Server()
         self.ns_idx: int = 2
@@ -90,6 +382,17 @@ class OpcUaSimulatorServer:
         await self.server.set_application_uri(self.application_uri)
         # Anonymous NoSecurity policy keeps HMI/test-bench setup simple.
         self.server.set_security_policy([ua.SecurityPolicyType.NoSecurity])
+
+        # Hook external client session creation to log every plug request/response & bad-quality reply.
+        session_cls = _make_logging_session_class(self.tag_store, self.traffic_log)
+        iserver = self.server.iserver
+
+        def _create_logged_session(
+            name: str, user: User = User(role=UserRole.Anonymous), external: bool = False
+        ) -> InternalSession:
+            return session_cls(iserver, iserver.aspace, iserver.subscription_service, name, user=user, external=external)
+
+        iserver.create_session = _create_logged_session  # type: ignore[method-assign]
 
         self.ns_idx = await self.server.register_namespace(self.namespace_uri)
         objects = self.server.nodes.objects

@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from .client_traffic_log import ClientTrafficLog
 from .da_adapter import export_da_proxy_map
 from .opcua_export import export_opcua_client_json_bytes, export_opcua_nodeset_xml
 from .scenario_engine import ScenarioEngine
@@ -49,6 +51,7 @@ class SimulatorWebServer:
         namespace_uri: str,
         get_namespace_index: Any,
         runtime: Any = None,
+        traffic_log: ClientTrafficLog | None = None,
     ) -> None:
         self.host = host
         self.port = port
@@ -60,6 +63,7 @@ class SimulatorWebServer:
         self.namespace_uri = namespace_uri
         self.get_namespace_index = get_namespace_index
         self.runtime = runtime
+        self.traffic_log = traffic_log or (runtime.traffic_log if runtime is not None else ClientTrafficLog())
         self._server: asyncio.AbstractServer | None = None
 
     async def start(self) -> None:
@@ -152,6 +156,14 @@ class SimulatorWebServer:
                 await self._send_json(writer, 404, {"error": "settings.html not found"})
                 return
             await self._send_raw(writer, 200, settings_file.read_bytes(), "text/html; charset=utf-8")
+            return
+
+        if method == "GET" and path in ("/client-logs", "/client_logs.html"):
+            cl_file = self.web_dir / "client_logs.html"
+            if not cl_file.exists():
+                await self._send_json(writer, 404, {"error": "client_logs.html not found"})
+                return
+            await self._send_raw(writer, 200, cl_file.read_bytes(), "text/html; charset=utf-8")
             return
 
         if method == "GET" and path == "/api/tags":
@@ -430,6 +442,56 @@ class SimulatorWebServer:
             await self._send_json(writer, 200, {"cleared": True})
             return
 
+        # --- OPC UA Client Request/Response Traffic Log APIs ---
+        if method == "GET" and path == "/api/client-logs":
+            since_seq = int((query.get("sinceSeq") or ["0"])[0] or "0")
+            limit = int((query.get("limit") or ["500"])[0] or "500")
+            client_id = (query.get("clientId") or [None])[0]
+            op_filter = (query.get("op") or [None])[0]
+            quality_filter = (query.get("quality") or [None])[0]
+            value_only = (query.get("valueOnly") or ["0"])[0] in ("1", "true", "yes")
+            search = (query.get("search") or [None])[0]
+            data = self.traffic_log.query(
+                since_seq=since_seq,
+                limit=limit,
+                client_id=client_id,
+                op=op_filter,
+                quality=quality_filter,
+                value_only=value_only,
+                search=search,
+            )
+            await self._send_json(writer, 200, data)
+            return
+
+        if method == "GET" and path == "/api/client-logs/export":
+            client_id = (query.get("clientId") or [None])[0]
+            op_filter = (query.get("op") or [None])[0]
+            quality_filter = (query.get("quality") or [None])[0]
+            value_only = (query.get("valueOnly") or ["0"])[0] in ("1", "true", "yes")
+            search = (query.get("search") or [None])[0]
+            payload_bytes = self.traffic_log.export_json_bytes(
+                client_id=client_id,
+                op=op_filter,
+                quality=quality_filter,
+                value_only=value_only,
+                search=search,
+            )
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            filename = f"opcua_client_traffic_{stamp}.json"
+            await self._send_raw(
+                writer,
+                200,
+                payload_bytes,
+                "application/json; charset=utf-8",
+                extra_headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            )
+            return
+
+        if method == "POST" and path == "/api/client-logs/clear":
+            self.traffic_log.clear()
+            await self._send_json(writer, 200, {"cleared": True})
+            return
+
         # --- Settings & Import APIs ---
         if method == "GET" and path == "/api/settings":
             if self.runtime is not None:
@@ -698,6 +760,9 @@ class SimulatorWebServer:
                     "/api/tags/import": {"post": {"summary": "Validate and import Plugs/Tags JSON (v1 or v2)"}},
                     "/api/scenarios/import": {"post": {"summary": "Validate and import Scenarios JSON (replace or merge)"}},
                     "/api/server/restart": {"post": {"summary": "Hot-restart the OPC UA server with latest settings and tags"}},
+                    "/api/client-logs": {"get": {"summary": "Live query of OPC UA client plug requests/responses with Client ID and bad-quality status"}},
+                    "/api/client-logs/export": {"get": {"summary": "Download OPC UA client traffic log as JSON"}},
+                    "/api/client-logs/clear": {"post": {"summary": "Clear in-memory client traffic log buffer"}},
                 },
             })
             return

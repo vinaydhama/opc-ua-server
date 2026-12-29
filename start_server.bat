@@ -74,6 +74,7 @@ echo   OPC UA Client  : opc.tcp://127.0.0.1:4840/freeopcua/server/
 echo                    ^(Security: None, Auth: Anonymous - do NOT use 0.0.0.0 in client^)
 echo   No-Code Editor : http://127.0.0.1:8080
 echo   Live Tags      : http://127.0.0.1:8080/live-tags
+echo   Traffic Log    : http://127.0.0.1:8080/client-logs
 echo   Settings ^& API : http://127.0.0.1:8080/settings
 echo   External API   : POST http://127.0.0.1:8080/api/external/execute
 echo.

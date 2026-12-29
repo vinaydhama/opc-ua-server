@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from .client_traffic_log import ClientTrafficLog
 from .da_adapter import export_da_proxy_map
 from .opc_server import OpcUaSimulatorServer
 from .scenario_engine import ScenarioEngine
@@ -58,6 +59,7 @@ class SimulatorRuntime:
         scenario_doc: dict[str, Any],
         opc_server: OpcUaSimulatorServer,
         engine: ScenarioEngine,
+        traffic_log: ClientTrafficLog | None = None,
     ) -> None:
         self.config = dict(config)
         self.config.setdefault("log_level", "INFO")
@@ -75,6 +77,7 @@ class SimulatorRuntime:
         self.scenario_doc = scenario_doc
         self.opc_server = opc_server
         self.engine = engine
+        self.traffic_log = traffic_log or opc_server.traffic_log
         self.web_server: Any = None
         self._restart_lock = asyncio.Lock()
 
@@ -157,6 +160,7 @@ class SimulatorRuntime:
             resolved_ld = resolve_path(self.base_dir, ld)
             resolved_ld.mkdir(parents=True, exist_ok=True)
             self.engine.reload(log_dir=resolved_ld)
+            self.traffic_log.set_log_dir(resolved_ld)
 
         for str_key in ("server_name", "application_uri", "namespace_uri", "tags_file", "mapping_file", "scenarios_file"):
             if str_key in updates:
@@ -224,6 +228,7 @@ class SimulatorRuntime:
             mapping_path = self._mapping_path()
             log_dir = self._log_dir()
             log_dir.mkdir(parents=True, exist_ok=True)
+            self.traffic_log.set_log_dir(log_dir)
 
             new_store = TagStore.from_json_file(tags_path)
             base_mapping = load_project_mapping(mapping_path) if mapping_path.exists() else {"equipment": {}, "routes": {}}
@@ -235,6 +240,7 @@ class SimulatorRuntime:
                 server_name=str(self.config.get("server_name", "OPC UA HMI Test Simulator")),
                 application_uri=str(self.config.get("application_uri", "urn:opcua:hmi-simulator:server")),
                 namespace_uri=str(self.config.get("namespace_uri", "urn:opcua:hmi-simulator")),
+                traffic_log=self.traffic_log,
             )
             await new_opc.init()
 

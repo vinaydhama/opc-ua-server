@@ -99,6 +99,10 @@ python server.py
 - **OPC UA Endpoint:** `opc.tcp://0.0.0.0:4840/freeopcua/server/` (namespace `urn:opcua:hmi-simulator`, security `None`, anonymous)
 - **No-Code Step Editor:** `http://127.0.0.1:8080`
 - **Live Tags Window (separate pop-out):** `http://127.0.0.1:8080/live-tags` (auto-focuses on affected plugs/tags published by the active scenario, highlights value changes, and exports focused or all tags)
+- **Live Client Traffic Log Viewer:** `http://127.0.0.1:8080/client-logs` (logs every OPC UA client Read, Write, Subscribe, Connect, and Disconnect request/response with **Client ID**; unavailable tags return **`BadNodeIdUnknown`** bad quality and are highlighted & logged; supports live filtering, pause, click-to-expand JSON, JSONL persistence in `logs/opcua_client_traffic.jsonl`, and **Download as JSON**)
+  - `GET /api/client-logs?sinceSeq=0&clientId=&op=&quality=&valueOnly=0&search=`
+  - `GET /api/client-logs/export?clientId=&op=&quality=&search=` — downloadable `.json` file
+  - `POST /api/client-logs/clear`
 - **Settings & External API Page:** `http://127.0.0.1:8080/settings` (configure OPC UA endpoint, log level, log path, plugs/tags JSON path, mapping/scenarios paths, import Plugs JSON & Scenario JSON with `merge`/`replace`, hot-restart OPC UA server, and test the External Execution API live)
 - **External Software Scenario Execution API:**
   - `GET /api/external/scenarios` — discover available scenarios, declared parameters, step counts, and affected tags
