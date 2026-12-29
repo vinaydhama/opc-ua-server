@@ -89,7 +89,7 @@ pip install -r requirements.txt
 
 ### 2. Run the Simulator + No-Code Step Editor
 
-**Windows (one-click launcher):** Double-click `start_server.bat` (automatically creates `.venv` and installs `requirements.txt` on first run, and forwards any extra arguments like `start_server.bat --config config.demo.json`).
+**Windows (one-click launcher):** Double-click `start_server.bat` (uses the bundled `runtime\python\` if running from the offline bundle, otherwise `.venv\`, installing offline from `wheelhouse\` when present). For air-gapped deployments, see [`OFFLINE_INSTALL.md`](OFFLINE_INSTALL.md) or run `install_offline.bat`. Build a fresh offline Windows x64 zip anytime with `python build_offline_bundle.py`.
 
 **Command line (Windows / macOS / Linux):**
 ```bash
