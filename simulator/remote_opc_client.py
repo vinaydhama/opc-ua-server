@@ -32,9 +32,9 @@ def _infer_data_type(value: Any) -> str:
 
 
 def _normalize_connect_url(endpoint: str) -> str:
-    url = str(endpoint or "").strip()
-    if not url.startswith("opc.tcp://"):
-        raise ValueError(f"Remote OPC UA endpoint must start with 'opc.tcp://', got {url!r}")
+    from .runtime import validate_opcua_endpoint
+
+    url = validate_opcua_endpoint(endpoint)
     return url.replace("opc.tcp://0.0.0.0:", "opc.tcp://127.0.0.1:")
 
 

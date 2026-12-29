@@ -1087,5 +1087,49 @@ class TestMultiServerAndRemoteClient(unittest.IsolatedAsyncioTestCase):
                 await opc_b.stop()
 
 
+class TestEndpointValidation(unittest.TestCase):
+    def test_validate_opcua_endpoint(self) -> None:
+        from simulator.remote_opc_client import _normalize_connect_url
+        from simulator.runtime import validate_opcua_endpoint
+
+        self.assertEqual(
+            validate_opcua_endpoint("opc.tcp://10.108.254.193:4840/HMIHelperUA/server/"),
+            "opc.tcp://10.108.254.193:4840/HMIHelperUA/server/",
+        )
+        self.assertEqual(
+            validate_opcua_endpoint("opc.tcp://0.0.0.0:4840/freeopcua/server/"),
+            "opc.tcp://0.0.0.0:4840/freeopcua/server/",
+        )
+        self.assertEqual(
+            validate_opcua_endpoint("opc.tcp://[::1]:4840/freeopcua/server/"),
+            "opc.tcp://[::1]:4840/freeopcua/server/",
+        )
+        self.assertEqual(
+            _normalize_connect_url("opc.tcp://0.0.0.0:4841/freeopcua/server/"),
+            "opc.tcp://127.0.0.1:4841/freeopcua/server/",
+        )
+
+        # Missing colon between IP and port (actual user bug report)
+        with self.assertRaises(ValueError) as ctx:
+            validate_opcua_endpoint("opc.tcp://10.108.254.1934840/HMIHelperUA/server/")
+        self.assertIn("missing", str(ctx.exception).lower())
+        self.assertIn(":", str(ctx.exception))
+
+        # Remote client normalization also catches missing colon
+        with self.assertRaises(ValueError):
+            _normalize_connect_url("opc.tcp://10.108.254.1934840/HMIHelperUA/server/")
+
+        for bad in (
+            "",
+            "http://127.0.0.1:4840/server/",
+            "opc.tcp://:4840/server/",
+            "opc.tcp://127.0.0.1:notaport/server/",
+            "opc.tcp://127.0.0.1:0/server/",
+            "opc.tcp://127.0.0.1:70000/server/",
+        ):
+            with self.assertRaises(ValueError, msg=f"Should reject {bad!r}"):
+                validate_opcua_endpoint(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,11 +1,18 @@
 @echo off
 setlocal EnableExtensions
 
+if defined SIM_TITLE goto :set_custom_title
 title OPC UA HMI Test Simulator
+goto :title_done
+:set_custom_title
+title %SIM_TITLE%
+:title_done
+
 cd /d "%~dp0"
 
 echo ============================================================
-echo   OPC UA / DA HMI Test Simulator
+if defined SIM_TITLE echo   %SIM_TITLE%
+if not defined SIM_TITLE echo   OPC UA / DA HMI Test Simulator
 echo ============================================================
 
 set "PORTABLE_PYTHON=%~dp0runtime\python\python.exe"
@@ -70,13 +77,18 @@ set "RUN_PYTHON=%VENV_PYTHON%"
 :launch
 echo.
 echo [INFO] Starting simulator server...
-echo   OPC UA Client  : opc.tcp://127.0.0.1:4840/freeopcua/server/
-echo                    ^(Security: None, Auth: Anonymous - do NOT use 0.0.0.0 in client^)
-echo   No-Code Editor : http://127.0.0.1:8080
-echo   Live Tags      : http://127.0.0.1:8080/live-tags
-echo   Traffic Log    : http://127.0.0.1:8080/client-logs
-echo   Settings ^& API : http://127.0.0.1:8080/settings
-echo   External API   : POST http://127.0.0.1:8080/api/external/execute
+if defined SIM_CLIENT_URL echo   OPC UA Client  : %SIM_CLIENT_URL%
+if defined SIM_CLIENT_URL echo                    ^(Security: None, Auth: Anonymous - do NOT use 0.0.0.0 in client^)
+if defined SIM_WEB_PORT goto :show_web_urls
+echo   Exact OPC UA bind, client, and web URLs are printed below once started.
+goto :urls_done
+:show_web_urls
+echo   No-Code Editor : http://127.0.0.1:%SIM_WEB_PORT%
+echo   Live Tags      : http://127.0.0.1:%SIM_WEB_PORT%/live-tags
+echo   Traffic Log    : http://127.0.0.1:%SIM_WEB_PORT%/client-logs
+echo   Settings ^& API : http://127.0.0.1:%SIM_WEB_PORT%/settings
+echo   External API   : POST http://127.0.0.1:%SIM_WEB_PORT%/api/external/execute
+:urls_done
 echo.
 echo   Press Ctrl+C to stop the server.
 echo ============================================================

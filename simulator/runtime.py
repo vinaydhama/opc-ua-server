@@ -7,6 +7,7 @@ import json
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .client_traffic_log import ClientTrafficLog
 from .da_adapter import export_da_proxy_map
@@ -17,6 +18,26 @@ from .tag_store import TagStore, TagStoreError, load_project_mapping
 
 LOGGER = logging.getLogger("opcua_sim.runtime")
 VALID_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+
+
+def validate_opcua_endpoint(endpoint: str) -> str:
+    """Validate an opc.tcp://host:port/path URL and catch missing colons or invalid ports."""
+    ep = str(endpoint or "").strip()
+    if not ep.startswith("opc.tcp://"):
+        raise ValueError(f"OPC UA endpoint must start with 'opc.tcp://', got {ep!r}")
+    parsed = urlsplit(ep)
+    if not parsed.hostname:
+        raise ValueError(f"OPC UA endpoint is missing a valid host/IP: {ep!r}")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"OPC UA endpoint has an invalid port in {ep!r}: {exc}") from exc
+    if port is None or not (1 <= port <= 65535):
+        raise ValueError(
+            f"OPC UA endpoint is missing a valid ':port' (check for a missing ':' between IP and port, e.g. "
+            f"opc.tcp://10.108.254.193:4840/HMIHelperUA/server/): got {ep!r}"
+        )
+    return ep
 
 
 def apply_log_level(level_name: str) -> str:
@@ -143,9 +164,7 @@ class SimulatorRuntime:
         new_cfg = dict(self.config)
 
         if "endpoint" in updates:
-            ep = str(updates["endpoint"]).strip()
-            if not ep.startswith("opc.tcp://"):
-                raise ValueError("endpoint must start with 'opc.tcp://'")
+            ep = validate_opcua_endpoint(str(updates["endpoint"]))
             if ep != new_cfg.get("endpoint"):
                 restart_required = True
             new_cfg["endpoint"] = ep
@@ -209,8 +228,7 @@ class SimulatorRuntime:
                     timeout_s = max(0.5, float(prof.get("timeoutSeconds", 5.0)))
                 else:
                     raise ValueError(f"Invalid profile for remote server {key!r}")
-                if not ep.startswith("opc.tcp://"):
-                    raise ValueError(f"Remote server {key!r} endpoint must start with 'opc.tcp://'")
+                ep = validate_opcua_endpoint(ep)
                 clean_rs[key] = {
                     "endpoint": ep,
                     "namespaceUri": ns_uri,

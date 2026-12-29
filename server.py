@@ -22,7 +22,7 @@ from typing import Any
 from simulator.client_traffic_log import ClientTrafficLog
 from simulator.da_adapter import export_da_proxy_map
 from simulator.opc_server import OpcUaSimulatorServer
-from simulator.runtime import SimulatorRuntime, apply_log_level, resolve_path
+from simulator.runtime import SimulatorRuntime, apply_log_level, resolve_path, validate_opcua_endpoint
 from simulator.scenario_engine import ScenarioEngine
 from simulator.scenario_validator import load_scenario_file
 from simulator.tag_store import TagStore, load_project_mapping
@@ -46,6 +46,12 @@ async def run_simulator(
     enable_web: bool = True,
 ) -> None:
     cfg_path = config_path or (base_dir / "config.json")
+    try:
+        config["endpoint"] = validate_opcua_endpoint(str(config.get("endpoint", "")))
+    except ValueError as exc:
+        LOGGER.error("Invalid OPC UA endpoint in %s: %s", cfg_path, exc)
+        raise SystemExit(1) from exc
+
     tags_path = resolve_path(base_dir, config.get("tags_file", "config/tags.json"))
     mapping_path = resolve_path(base_dir, config.get("mapping_file", "config/project_mapping.json"))
     scenarios_path = resolve_path(base_dir, config.get("scenarios_file", "scenarios/sgp_scenarios.json"))
@@ -131,11 +137,14 @@ async def run_simulator(
     if web_server is not None:
         await web_server.start()
 
+    client_url = str(config["endpoint"]).replace("opc.tcp://0.0.0.0:", "opc.tcp://127.0.0.1:")
     LOGGER.info("============================================================")
-    LOGGER.info("OPC UA HMI Test Simulator Ready")
-    LOGGER.info("OPC UA Endpoint : %s (ns=%d)", config["endpoint"], runtime.opc_server.ns_idx)
+    LOGGER.info("%s Ready", config.get("server_name", "OPC UA HMI Test Simulator"))
+    LOGGER.info("OPC UA Bind     : %s (ns=%d)", config["endpoint"], runtime.opc_server.ns_idx)
+    LOGGER.info("OPC UA Client   : %s (Security: None, Auth: Anonymous)", client_url)
     if web_server is not None:
         LOGGER.info("No-Code Editor  : http://%s:%d", web_server.host, web_server.port)
+        LOGGER.info("Live Tags       : http://%s:%d/live-tags", web_server.host, web_server.port)
         LOGGER.info("Client Traffic  : http://%s:%d/client-logs", web_server.host, web_server.port)
         LOGGER.info("Settings Page   : http://%s:%d/settings", web_server.host, web_server.port)
         LOGGER.info("External API    : POST http://%s:%d/api/external/execute", web_server.host, web_server.port)
