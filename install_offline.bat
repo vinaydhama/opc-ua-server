@@ -33,14 +33,19 @@ echo Source folder: "%SOURCE_DIR%"
 echo.
 
 if not defined MODE (
-    echo Choose installation mode:
-    echo   [1] Portable Offline Setup ^(uses bundled Python 3.12 + preinstalled packages^)
-    echo       Recommended - NO internet, NO Python pre-install, NO admin required.
-    echo   [2] Virtual Environment Offline Setup ^(.venv^)
-    echo       Uses existing system Python 3.11-3.13 + installs wheels from wheelhouse\.
-    echo.
-    set /p "MODE=Enter choice [1 or 2, default 1]: "
-    if not defined MODE set "MODE=1"
+    if exist "%SOURCE_DIR%\runtime\python\python.exe" (
+        echo Choose installation mode:
+        echo   [1] Portable Offline Setup ^(uses bundled Python 3.12 + preinstalled packages^)
+        echo       Recommended - NO internet, NO Python pre-install, NO admin required.
+        echo   [2] Virtual Environment Offline Setup ^(.venv^)
+        echo       Uses existing system Python 3.11-3.13 + installs wheels from wheelhouse\.
+        echo.
+        set /p "MODE=Enter choice [1 or 2, default 1]: "
+        if not defined MODE set "MODE=1"
+    ) else (
+        echo [INFO] Bundled runtime\python not included; using Offline Virtual Environment mode ^(.venv + wheelhouse\^).
+        set "MODE=2"
+    )
 )
 
 if not defined TARGET_DIR (
