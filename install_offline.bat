@@ -32,6 +32,22 @@ echo.
 echo Source folder: "%SOURCE_DIR%"
 echo.
 
+if not exist "%SOURCE_DIR%\runtime\python\python.exe" if not exist "%SOURCE_DIR%\wheelhouse" (
+    echo [ERROR] This folder does not contain offline packages ^(runtime\python\ or wheelhouse\^).
+    echo.
+    echo You appear to be running install_offline.bat from a git clone ^(main branch^).
+    echo Download and extract one of the offline bundles instead:
+    echo   Full portable ^(Python 3.12 + packages^):
+    echo     https://github.com/vinaydhama/opc-ua-server/raw/offline-release/opc-ua-server-offline-win-x64.zip
+    echo   Wheels-only ^(requires Python 3.11-3.13^):
+    echo     https://github.com/vinaydhama/opc-ua-server/raw/offline-release/opc-ua-server-offline-wheels-win-x64.zip
+    echo.
+    echo Or build one on an online PC by running: python build_offline_bundle.py
+    echo.
+    if "%SILENT%"=="0" pause
+    exit /b 1
+)
+
 if not defined MODE (
     if exist "%SOURCE_DIR%\runtime\python\python.exe" (
         echo Choose installation mode:
@@ -54,7 +70,7 @@ if not defined TARGET_DIR (
     ) else (
         echo.
         echo Leave blank to configure in-place at "%SOURCE_DIR%"
-        set /p "TARGET_DIR=Install directory ^(e.g. C:\Tools\opc-ua-server^): "
+        set /p "TARGET_DIR=Install directory - e.g. C:\Tools\opc-ua-server: "
         if not defined TARGET_DIR set "TARGET_DIR=%SOURCE_DIR%"
     )
 )
@@ -147,12 +163,12 @@ if "%SILENT%"=="0" if "%DO_SHORTCUT%"=="0" (
 )
 if "%DO_SHORTCUT%"=="1" (
     echo [INFO] Creating Desktop shortcut...
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shortcut; $sc = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\OPC UA HMI Simulator.lnk'); $sc.TargetPath = '%TARGET_DIR%\start_server.bat'; $sc.WorkingDirectory = '%TARGET_DIR%'; $sc.Description = 'OPC UA / DA HMI Test Simulator'; $sc.Save()"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$ws = New-Object -ComObject WScript.Shell; $sc = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\OPC UA HMI Simulator.lnk'); $sc.TargetPath = '%TARGET_DIR%\start_server.bat'; $sc.WorkingDirectory = '%TARGET_DIR%'; $sc.Description = 'OPC UA / DA HMI Test Simulator'; $sc.Save()"
 )
 
 if "%SILENT%"=="0" if "%DO_FIREWALL%"=="0" (
     echo.
-    set /p "ANS_FW=Add Windows Firewall rule for inbound TCP port 4840 ^(requires Admin^)? [y/N]: "
+    set /p "ANS_FW=Add Windows Firewall rule for inbound TCP port 4840 [requires Admin]? [y/N]: "
     if /I "!ANS_FW!"=="Y" set "DO_FIREWALL=1"
 )
 if "%DO_FIREWALL%"=="1" (
