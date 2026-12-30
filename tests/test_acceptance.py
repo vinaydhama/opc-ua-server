@@ -597,6 +597,155 @@ class TestSchemaV2Support(unittest.IsolatedAsyncioTestCase):
                 await web.stop()
                 await opc.stop()
 
+    async def test_v2_custom_root_hierarchy_shared_and_mixed(self) -> None:
+        from simulator.client_traffic_log import ClientTrafficLog
+        from simulator.models import parse_opcua_root_path
+        from simulator.opcua_export import export_opcua_client_json, export_opcua_nodeset_xml
+        import xml.etree.ElementTree as ET
+
+        # Unit checks for parse_opcua_root_path
+        self.assertEqual(
+            parse_opcua_root_path("Root/Objects/S2KListGroupServers/S2KServer/2561"),
+            ("Objects", ("S2KListGroupServers", "S2KServer", "2561")),
+        )
+        self.assertEqual(
+            parse_opcua_root_path("Objects\\S2KListGroupServers\\S2KServer\\2561\\"),
+            ("Objects", ("S2KListGroupServers", "S2KServer", "2561")),
+        )
+        self.assertEqual(
+            parse_opcua_root_path(""),
+            ("Objects", ()),
+        )
+
+        # Two types share the same root prefix, one shares exact root, one has no root (fallback to Simulator/)
+        doc = {
+            "schemaVersion": 2,
+            "equipmentTypes": {
+                "Points": {
+                    "Root": "Root/Objects/S2KListGroupServers/S2KServer/2561",
+                    "ghilSymbol": "Point",
+                    "properties": [
+                        {
+                            "key": "PointPositionStatus",
+                            "dataType": "Int32",
+                            "defaultValue": 0,
+                            "opcUaRelativePath": "pointDetectedPosition.GSC.iEqpState",
+                        },
+                        {
+                            "key": "PointControlModeStatus",
+                            "dataType": "Int32",
+                            "defaultValue": 2,
+                            "opcUaRelativePath": "pointControlledBySystem.GSC.iEqpState",
+                        },
+                    ],
+                },
+                "Signals": {
+                    "Root": "Root/Objects/S2KListGroupServers/S2KServer/2561",
+                    "ghilSymbol": "Signal",
+                    "properties": [
+                        {
+                            "key": "SignalState",
+                            "dataType": "Int32",
+                            "defaultValue": -1,
+                            "opcUaRelativePath": "signalLogicalConsolidatedState.GSC.iEqpState",
+                        }
+                    ],
+                },
+                "Pedals": {
+                    "root": "Root/Objects/S2KListGroupServers/S2KServer/3000",
+                    "ghilSymbol": "Pedal",
+                    "properties": [
+                        {
+                            "key": "PedalStatus",
+                            "dataType": "Int32",
+                            "defaultValue": 2,
+                            "opcUaRelativePath": "Pedal_remote_inhibition.GSC.iEqpState",
+                        }
+                    ],
+                },
+                "Stations": {
+                    "ghilSymbol": "Station",
+                    "properties": [
+                        {
+                            "key": "StationName",
+                            "dataType": "Int32",
+                            "defaultValue": 7,
+                            "opcUaRelativePath": "StationName",
+                        }
+                    ],
+                },
+            },
+            "equipment": {
+                "Points": [{"name": "P_101"}],
+                "Signals": [{"name": "S_201"}],
+                "Pedals": [{"name": "PED_1"}],
+                "Stations": [{"name": "ST_1"}],
+            },
+            "tags": [],
+        }
+
+        store = TagStore.from_dict(doc, source_label="custom_root_test.json")
+        summary = store.schema_summary()
+        self.assertEqual(summary["countsByType"]["Points"]["root"], "Root/Objects/S2KListGroupServers/S2KServer/2561")
+        self.assertEqual(summary["countsByType"]["Pedals"]["root"], "Root/Objects/S2KListGroupServers/S2KServer/3000")
+        self.assertNotIn("root", summary["countsByType"]["Stations"])
+
+        traffic = ClientTrafficLog()
+        endpoint = "opc.tcp://127.0.0.1:48449/freeopcua/server/"
+        ns_uri = "urn:opcua:root-hierarchy-test"
+        opc = OpcUaSimulatorServer(store, endpoint, "Root Test Sim", "urn:opcua:roottest", ns_uri, traffic_log=traffic)
+        await opc.init()
+        await opc.start()
+        try:
+            async with Client(url=endpoint) as client:
+                ns_idx = await client.get_namespace_index(ns_uri)
+                # Shared S2KListGroupServers -> S2KServer -> 2561 contains BOTH P_101 and S_201
+                folder_2561 = client.get_node(ua.NodeId("Root.S2KListGroupServers.S2KServer.2561", ns_idx))
+                names_2561 = [(await c.read_browse_name()).Name for c in await folder_2561.get_children()]
+                self.assertIn("P_101", names_2561)
+                self.assertIn("S_201", names_2561)
+
+                # Shared prefix S2KServer contains 2561 and 3000 without duplication
+                folder_s2k = client.get_node(ua.NodeId("Root.S2KListGroupServers.S2KServer", ns_idx))
+                names_s2k = [(await c.read_browse_name()).Name for c in await folder_s2k.get_children()]
+                self.assertEqual(sorted(names_s2k), ["2561", "3000"])
+
+                # TranslateBrowsePath from Objects resolves Root/Objects/S2KListGroupServers/S2KServer/2561/P_101/PointPositionStatus
+                pt_node = client.get_node(ua.NodeId("Points.P_101.PointPositionStatus", ns_idx))
+                self.assertEqual(await pt_node.read_value(), 0)
+
+                # Fallback type (Stations, no Root) stays under Simulator/Stations/ST_1/StationName
+                st_node = client.get_node(ua.NodeId("Stations.ST_1.StationName", ns_idx))
+                self.assertEqual(await st_node.read_value(), 7)
+
+            # Traffic log resolved full plugPath respecting Root!
+            reads = traffic.query(op="Read")["entries"]
+            pt_read = next(e for e in reads if (e["nodeId"] or "").endswith("Points.P_101.PointPositionStatus"))
+            self.assertIn("S2KListGroupServers", pt_read["plugPath"])
+            self.assertIn("S2KServer", pt_read["plugPath"])
+            self.assertIn("2561", pt_read["plugPath"])
+            self.assertIn("P_101", pt_read["plugPath"])
+            self.assertIn("PointPositionStatus", pt_read["plugPath"])
+
+            st_read = next(e for e in reads if (e["nodeId"] or "").endswith("Stations.ST_1.StationName"))
+            self.assertIn("Simulator", st_read["plugPath"])
+            self.assertNotIn("S2KListGroupServers", st_read["plugPath"])
+
+            # Verify NodeSet2 XML & client JSON exports mirror Root
+            cjson = export_opcua_client_json(store, endpoint, ns_uri, opc.ns_idx)
+            pt_json = next(n for n in cjson["nodes"] if n["identifier"] == "Points.P_101.PointPositionStatus")
+            self.assertEqual(pt_json["root"], "Root/Objects/S2KListGroupServers/S2KServer/2561")
+
+            xml_bytes = export_opcua_nodeset_xml(store, endpoint, ns_uri)
+            root_el = ET.fromstring(xml_bytes)
+            nids = [el.attrib.get("NodeId", "") for el in root_el]
+            self.assertIn("ns=1;s=Root.S2KListGroupServers", nids)
+            self.assertIn("ns=1;s=Root.S2KListGroupServers.S2KServer", nids)
+            self.assertIn("ns=1;s=Root.S2KListGroupServers.S2KServer.2561", nids)
+            self.assertIn("ns=1;s=Root.S2KListGroupServers.S2KServer.3000", nids)
+        finally:
+            await opc.stop()
+
 
 class TestSettingsAndExternalApi(unittest.IsolatedAsyncioTestCase):
     async def test_settings_imports_restart_and_external_execute_api(self) -> None:

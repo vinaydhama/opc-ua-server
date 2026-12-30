@@ -82,6 +82,7 @@ class TagStore:
                 auto_subscription=tag.auto_subscription,
                 system_db_id=tag.system_db_id,
                 ghil_symbol=tag.ghil_symbol,
+                root_path=str(tag.root_path or "").strip(),
             )
             self._defs[normalized.id] = normalized
             self._da_to_id[da_id] = normalized.id
@@ -99,6 +100,15 @@ class TagStore:
         if not template:
             return ""
         return str(template).replace("[IDENTIFIER]", equipment_name)
+
+    @staticmethod
+    def _extract_root(obj: dict[str, Any] | None) -> str:
+        if not isinstance(obj, dict):
+            return ""
+        val = obj.get("Root")
+        if val is None or str(val).strip() == "":
+            val = obj.get("root")
+        return str(val or "").strip()
 
     @classmethod
     def _tag_from_entry(
@@ -125,6 +135,7 @@ class TagStore:
             auto_sub = bool((prop_defaults or {}).get("autoSubscription", False))
         system_db_id = str(entry.get("systemDbId") or (eq_meta or {}).get("systemDbId") or "")
         ghil_symbol = str(entry.get("ghilSymbol") or (eq_meta or {}).get("ghilSymbol") or "")
+        root_path = cls._extract_root(entry) or cls._extract_root(prop_defaults) or str((eq_meta or {}).get("rootPath") or "").strip()
         return TagDef(
             id=str(entry["id"]),
             data_type=str(entry["dataType"]),
@@ -142,6 +153,7 @@ class TagStore:
             auto_subscription=auto_sub,
             system_db_id=system_db_id,
             ghil_symbol=ghil_symbol,
+            root_path=root_path,
         )
 
     @classmethod
@@ -203,6 +215,7 @@ class TagStore:
                 raise TagStoreError(f"{source_label}: equipment.{eq_type} must be an array")
             type_def = eq_types.get(eq_type) if isinstance(eq_types.get(eq_type), dict) else {}
             ghil_symbol = str(type_def.get("ghilSymbol") or eq_type)
+            type_root = cls._extract_root(type_def)
             properties = type_def.get("properties") if isinstance(type_def.get("properties"), list) else []
 
             out_items: list[dict[str, Any]] = []
@@ -211,10 +224,12 @@ class TagStore:
                     raise TagStoreError(f"{source_label}: each equipment entry in {eq_type} requires 'name'")
                 eq_name = str(item["name"])
                 system_db_id = str(item.get("systemDbId") or (item.get("attributes") or {}).get("id") or "")
+                eq_root = cls._extract_root(item) or type_root
                 eq_meta = {
                     "name": eq_name,
                     "systemDbId": system_db_id,
                     "ghilSymbol": ghil_symbol,
+                    "rootPath": eq_root,
                 }
                 generated_plug_ids: list[str] = []
 
@@ -262,6 +277,7 @@ class TagStore:
                         desc = f"{ghil_symbol} {eq_name} - {prop_key} ({rel_path})"
                         if cluster:
                             desc = f"{desc} [{cluster}]"
+                        prop_root = cls._extract_root(prop) or eq_root
                         tdef = TagDef(
                             id=tag_id,
                             data_type=str(prop.get("dataType", "String")),
@@ -277,6 +293,7 @@ class TagStore:
                             auto_subscription=bool(prop.get("autoSubscription", False)),
                             system_db_id=system_db_id,
                             ghil_symbol=ghil_symbol,
+                            root_path=prop_root,
                         )
                     if tdef.id not in seen_ids:
                         defs.append(tdef)
@@ -336,7 +353,7 @@ class TagStore:
     def schema_summary(self) -> dict[str, Any]:
         """Lightweight summary of schemaVersion, equipment counts, and plug counts."""
         with self._lock:
-            counts_by_type: dict[str, dict[str, int]] = {}
+            counts_by_type: dict[str, dict[str, Any]] = {}
             unresolved_by_type: dict[str, int] = {}
             for u in self.unresolved_statuses:
                 et = str(u.get("equipmentType", ""))
@@ -347,11 +364,16 @@ class TagStore:
                 published_by_type[tag.group] = published_by_type.get(tag.group, 0) + 1
 
             for eq_type, items in self.equipment.items():
-                counts_by_type[eq_type] = {
+                type_def = self.equipment_types.get(eq_type) if isinstance(self.equipment_types.get(eq_type), dict) else {}
+                type_root = self._extract_root(type_def)
+                info: dict[str, Any] = {
                     "equipmentCount": len(items),
                     "publishedPlugCount": published_by_type.get(eq_type, 0),
                     "unresolvedStatusCount": unresolved_by_type.get(eq_type, 0),
                 }
+                if type_root:
+                    info["root"] = type_root
+                counts_by_type[eq_type] = info
 
             return {
                 "schemaVersion": self.schema_version,
@@ -566,7 +588,7 @@ class TagStore:
                 if equipment and tag.equipment != equipment:
                     continue
                 if q:
-                    hay = f"{tag_id} {tag.equipment} {tag.property_key} {tag.opcua_relative_path} {tag.cluster_name} {tag.description}".lower()
+                    hay = f"{tag_id} {tag.equipment} {tag.property_key} {tag.opcua_relative_path} {tag.cluster_name} {tag.root_path} {tag.description}".lower()
                     if q not in hay:
                         continue
                 item = tag.to_dict()
@@ -589,6 +611,7 @@ class TagStore:
                     **({"property": tag.property_key} if tag.property_key else {}),
                     **({"opcUaRelativePath": tag.opcua_relative_path} if tag.opcua_relative_path else {}),
                     **({"clusterName": tag.cluster_name} if tag.cluster_name else {}),
+                    **({"root": tag.root_path} if tag.root_path else {}),
                 }
                 for tag in self._defs.values()
             }

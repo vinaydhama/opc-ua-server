@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from typing import Any
 
-from .models import TagDef
+from .models import TagDef, parse_opcua_root_path
 from .tag_store import TagStore
 
 UANODESET_NS = "http://opcfoundation.org/UA/2011/03/UANodeSet.xsd"
@@ -94,6 +94,7 @@ def export_opcua_client_json(
                 **({"clusterName": t.cluster_name} if t.cluster_name else {}),
                 **({"autoSubscription": True} if t.auto_subscription else {}),
                 **({"systemDbId": t.system_db_id} if t.system_db_id else {}),
+                **({"root": t.root_path} if t.root_path else {}),
             }
             for t in selected
         ],
@@ -147,51 +148,109 @@ def export_opcua_nodeset_xml(
         a_el = ET.SubElement(aliases, f"{{{UANODESET_NS}}}Alias", {"Alias": alias_name})
         a_el.text = nid
 
-    # Root Simulator object
-    sim_obj = ET.SubElement(
-        root,
-        f"{{{UANODESET_NS}}}UAObject",
-        {"NodeId": "ns=1;s=Simulator", "BrowseName": "1:Simulator"},
-    )
-    dn = ET.SubElement(sim_obj, f"{{{UANODESET_NS}}}DisplayName")
-    dn.text = "Simulator"
-    refs = ET.SubElement(sim_obj, f"{{{UANODESET_NS}}}References")
-    r_org = ET.SubElement(refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "Organizes", "IsForward": "false"})
-    r_org.text = "i=85"
-    r_td = ET.SubElement(refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "HasTypeDefinition"})
-    r_td.text = "FolderType"
+    anchor_node_ids = {
+        "Root": "i=84",
+        "Objects": "i=85",
+        "Types": "i=86",
+        "Views": "i=87",
+    }
 
-    # Group & Equipment folders
+    sim_refs: ET.Element | None = None
+
+    def ensure_simulator_root() -> ET.Element:
+        nonlocal sim_refs
+        if sim_refs is not None:
+            return sim_refs
+        sim_obj = ET.SubElement(
+            root,
+            f"{{{UANODESET_NS}}}UAObject",
+            {"NodeId": "ns=1;s=Simulator", "BrowseName": "1:Simulator"},
+        )
+        dn = ET.SubElement(sim_obj, f"{{{UANODESET_NS}}}DisplayName")
+        dn.text = "Simulator"
+        refs = ET.SubElement(sim_obj, f"{{{UANODESET_NS}}}References")
+        r_org = ET.SubElement(refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "Organizes", "IsForward": "false"})
+        r_org.text = "i=85"
+        r_td = ET.SubElement(refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "HasTypeDefinition"})
+        r_td.text = "FolderType"
+        sim_refs = refs
+        return sim_refs
+
+    # Deduplicated custom Root folders, legacy Simulator Group folders, and Equipment folders
+    created_root_folders: dict[tuple[str, tuple[str, ...]], tuple[str, ET.Element]] = {}
     created_groups: dict[str, ET.Element] = {}
-    created_equipment: dict[tuple[str, str], tuple[str, ET.Element]] = {}
+    created_equipment: dict[tuple[str, str, str], tuple[str, ET.Element]] = {}
+    used_eq_nids: set[str] = set()
+
+    def ensure_root_folder(root_path: str) -> tuple[str, ET.Element | None]:
+        anchor, segments = parse_opcua_root_path(root_path)
+        parent_id = anchor_node_ids.get(anchor, "i=85")
+        parent_refs: ET.Element | None = None
+        acc: list[str] = []
+        for seg in segments:
+            acc.append(seg)
+            fkey = (anchor, tuple(acc))
+            if fkey not in created_root_folders:
+                prefix = f"{anchor}." if anchor != "Objects" else ""
+                fid = f"ns=1;s=Root.{prefix}{'.'.join(acc)}"
+                f_el = ET.SubElement(
+                    root,
+                    f"{{{UANODESET_NS}}}UAObject",
+                    {"NodeId": fid, "BrowseName": f"1:{seg}", "ParentNodeId": parent_id},
+                )
+                f_dn = ET.SubElement(f_el, f"{{{UANODESET_NS}}}DisplayName")
+                f_dn.text = seg
+                f_refs = ET.SubElement(f_el, f"{{{UANODESET_NS}}}References")
+                f_parent = ET.SubElement(f_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "Organizes", "IsForward": "false"})
+                f_parent.text = parent_id
+                f_td = ET.SubElement(f_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "HasTypeDefinition"})
+                f_td.text = "FolderType"
+                if parent_refs is not None:
+                    pf = ET.SubElement(parent_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "Organizes"})
+                    pf.text = fid
+                created_root_folders[fkey] = (fid, f_refs)
+            parent_id, parent_refs = created_root_folders[fkey]
+        return parent_id, parent_refs
+
     for t in selected:
-        if t.group not in created_groups:
-            gid = f"ns=1;s=Group.{t.group}"
-            g_el = ET.SubElement(
-                root,
-                f"{{{UANODESET_NS}}}UAObject",
-                {"NodeId": gid, "BrowseName": f"1:{t.group}", "ParentNodeId": "ns=1;s=Simulator"},
-            )
-            g_dn = ET.SubElement(g_el, f"{{{UANODESET_NS}}}DisplayName")
-            g_dn.text = t.group
-            g_refs = ET.SubElement(g_el, f"{{{UANODESET_NS}}}References")
-            g_parent = ET.SubElement(g_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "Organizes", "IsForward": "false"})
-            g_parent.text = "ns=1;s=Simulator"
-            g_td = ET.SubElement(g_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "HasTypeDefinition"})
-            g_td.text = "FolderType"
-            created_groups[t.group] = g_refs
+        if t.root_path:
+            parent_id, parent_refs = ensure_root_folder(t.root_path)
+            eq_parent_ref_type = "Organizes"
+        else:
+            s_refs = ensure_simulator_root()
+            if t.group not in created_groups:
+                gid = f"ns=1;s=Group.{t.group}"
+                g_el = ET.SubElement(
+                    root,
+                    f"{{{UANODESET_NS}}}UAObject",
+                    {"NodeId": gid, "BrowseName": f"1:{t.group}", "ParentNodeId": "ns=1;s=Simulator"},
+                )
+                g_dn = ET.SubElement(g_el, f"{{{UANODESET_NS}}}DisplayName")
+                g_dn.text = t.group
+                g_refs = ET.SubElement(g_el, f"{{{UANODESET_NS}}}References")
+                g_parent = ET.SubElement(g_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "Organizes", "IsForward": "false"})
+                g_parent.text = "ns=1;s=Simulator"
+                g_td = ET.SubElement(g_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "HasTypeDefinition"})
+                g_td.text = "FolderType"
+                created_groups[t.group] = g_refs
 
-            # Forward ref from Simulator to Group
-            s_ref = ET.SubElement(refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "Organizes"})
-            s_ref.text = gid
+                s_ref = ET.SubElement(s_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "Organizes"})
+                s_ref.text = gid
+            parent_id = f"ns=1;s=Group.{t.group}"
+            parent_refs = created_groups[t.group]
+            eq_parent_ref_type = "Organizes"
 
-        parent_id = f"ns=1;s=Group.{t.group}"
-        parent_refs = created_groups[t.group]
         parent_ref_type = "HasComponent"
         if t.equipment:
-            eq_key = (t.group, t.equipment)
+            eq_key = (t.root_path, t.group, t.equipment)
             if eq_key not in created_equipment:
-                eq_id = f"ns=1;s=Equipment.{t.group}.{t.equipment}"
+                base_nid = f"ns=1;s=Equipment.{t.group}.{t.equipment}"
+                eq_id = base_nid
+                if eq_id in used_eq_nids:
+                    _anc, segs = parse_opcua_root_path(t.root_path)
+                    suffix = ".".join(segs) if segs else "default"
+                    eq_id = f"{base_nid}.{suffix}"
+                used_eq_nids.add(eq_id)
                 eq_el = ET.SubElement(
                     root,
                     f"{{{UANODESET_NS}}}UAObject",
@@ -200,14 +259,15 @@ def export_opcua_nodeset_xml(
                 eq_dn = ET.SubElement(eq_el, f"{{{UANODESET_NS}}}DisplayName")
                 eq_dn.text = t.equipment
                 eq_refs = ET.SubElement(eq_el, f"{{{UANODESET_NS}}}References")
-                eq_parent = ET.SubElement(eq_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "Organizes", "IsForward": "false"})
+                eq_parent = ET.SubElement(eq_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": eq_parent_ref_type, "IsForward": "false"})
                 eq_parent.text = parent_id
                 eq_td = ET.SubElement(eq_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "HasTypeDefinition"})
                 eq_td.text = "FolderType"
                 created_equipment[eq_key] = (eq_id, eq_refs)
 
-                g_eq_fwd = ET.SubElement(created_groups[t.group], f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "Organizes"})
-                g_eq_fwd.text = eq_id
+                if parent_refs is not None:
+                    g_eq_fwd = ET.SubElement(parent_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": eq_parent_ref_type})
+                    g_eq_fwd.text = eq_id
             parent_id, parent_refs = created_equipment[eq_key]
 
         dt_alias, _ = DATA_TYPE_TO_UA_BUILTIN.get(t.data_type, ("String", "i=12"))
@@ -232,6 +292,7 @@ def export_opcua_nodeset_xml(
         desc_parts = [
             p for p in (
                 t.description,
+                f"Root: {t.root_path}" if t.root_path else "",
                 f"OPC UA Path: {t.opcua_relative_path}" if t.opcua_relative_path and t.opcua_relative_path not in t.description else "",
                 f"Cluster: {t.cluster_name}" if t.cluster_name and t.cluster_name not in t.description else "",
                 f"DA Item: {t.da_item_id}" if t.da_item_id else "",
@@ -247,8 +308,9 @@ def export_opcua_nodeset_xml(
         vt = ET.SubElement(v_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": "HasTypeDefinition"})
         vt.text = "BaseDataVariableType"
 
-        p_fwd = ET.SubElement(parent_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": parent_ref_type})
-        p_fwd.text = node_id
+        if parent_refs is not None:
+            p_fwd = ET.SubElement(parent_refs, f"{{{UANODESET_NS}}}Reference", {"ReferenceType": parent_ref_type})
+            p_fwd.text = node_id
 
         val_wrap = ET.SubElement(v_el, f"{{{UANODESET_NS}}}Value")
         cur_val = tag_store.get_value(t.id)

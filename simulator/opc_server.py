@@ -9,13 +9,14 @@ from datetime import datetime, timezone
 from typing import Any
 
 from asyncua import Server, ua
+from asyncua.common.manage_nodes import create_folder_with_id
 from asyncua.common.methods import uamethod
 from asyncua.common.node import Node
 from asyncua.server.internal_session import InternalSession, SessionCloseReason
 from asyncua.crypto.permission_rules import User, UserRole
 
 from .client_traffic_log import ClientTrafficLog, classify_quality
-from .models import TagDef, values_equal
+from .models import TagDef, parse_opcua_root_path, values_equal
 from .tag_store import TagStore
 
 LOGGER = logging.getLogger("opcua_sim.opcua")
@@ -585,25 +586,61 @@ class OpcUaSimulatorServer:
         iserver.create_session = _create_logged_session  # type: ignore[method-assign]
 
         self.ns_idx = await self.server.register_namespace(self.namespace_uri)
-        objects = self.server.nodes.objects
+        anchor_nodes: dict[str, Node] = {
+            "Root": self.server.nodes.root,
+            "Objects": self.server.nodes.objects,
+            "Types": self.server.get_node(ua.NodeIds.TypesFolder),
+            "Views": self.server.get_node(ua.NodeIds.ViewsFolder),
+        }
+        objects = anchor_nodes["Objects"]
         root = await objects.add_object_with_id(
             ua.NodeId("Simulator", self.ns_idx),
             ua.QualifiedName("Simulator", self.ns_idx),
         )
 
+        root_folders: dict[tuple[str, tuple[str, ...]], Node] = {}
         groups: dict[str, Node] = {}
-        equipment_nodes: dict[tuple[str, str], Node] = {}
+        equipment_nodes: dict[tuple[str, str, str], Node] = {}
+        used_eq_nids: set[str] = set()
+
+        async def _ensure_root_folder(root_path: str) -> Node:
+            anchor, segments = parse_opcua_root_path(root_path)
+            parent_node = anchor_nodes.get(anchor, objects)
+            acc: list[str] = []
+            for seg in segments:
+                acc.append(seg)
+                fkey = (anchor, tuple(acc))
+                if fkey not in root_folders:
+                    prefix = f"{anchor}." if anchor != "Objects" else ""
+                    folder_id = ua.NodeId(f"Root.{prefix}{'.'.join(acc)}", self.ns_idx)
+                    root_folders[fkey] = await create_folder_with_id(
+                        parent_node,
+                        folder_id,
+                        ua.QualifiedName(seg, self.ns_idx),
+                    )
+                parent_node = root_folders[fkey]
+            return parent_node
+
         for tdef in self.tag_store.list_defs():
-            if tdef.group not in groups:
-                groups[tdef.group] = await root.add_object_with_id(
-                    ua.NodeId(f"Group.{tdef.group}", self.ns_idx),
-                    ua.QualifiedName(tdef.group, self.ns_idx),
-                )
-            parent = groups[tdef.group]
+            if tdef.root_path:
+                parent = await _ensure_root_folder(tdef.root_path)
+            else:
+                if tdef.group not in groups:
+                    groups[tdef.group] = await root.add_object_with_id(
+                        ua.NodeId(f"Group.{tdef.group}", self.ns_idx),
+                        ua.QualifiedName(tdef.group, self.ns_idx),
+                    )
+                parent = groups[tdef.group]
             if tdef.equipment:
-                eq_key = (tdef.group, tdef.equipment)
+                eq_key = (tdef.root_path, tdef.group, tdef.equipment)
                 if eq_key not in equipment_nodes:
-                    eq_node_id = f"Equipment.{tdef.group}.{tdef.equipment}"
+                    base_nid = f"Equipment.{tdef.group}.{tdef.equipment}"
+                    eq_node_id = base_nid
+                    if eq_node_id in used_eq_nids:
+                        _anc, segs = parse_opcua_root_path(tdef.root_path)
+                        suffix = ".".join(segs) if segs else "default"
+                        eq_node_id = f"{base_nid}.{suffix}"
+                    used_eq_nids.add(eq_node_id)
                     equipment_nodes[eq_key] = await parent.add_object_with_id(
                         ua.NodeId(eq_node_id, self.ns_idx),
                         ua.QualifiedName(tdef.equipment, self.ns_idx),

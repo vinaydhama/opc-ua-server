@@ -43,6 +43,7 @@ class TagDef:
     auto_subscription: bool = False
     system_db_id: str = ""
     ghil_symbol: str = ""
+    root_path: str = ""
 
     @property
     def writable(self) -> bool:
@@ -76,7 +77,33 @@ class TagDef:
             data["systemDbId"] = self.system_db_id
         if self.ghil_symbol:
             data["ghilSymbol"] = self.ghil_symbol
+        if self.root_path:
+            data["root"] = self.root_path
         return data
+
+
+def parse_opcua_root_path(root_path: str) -> tuple[str, tuple[str, ...]]:
+    """Parse a tags.json Root path like 'Root/Objects/S2KListGroupServers/S2KServer/2561'.
+
+    Returns (anchor, segments) where anchor is one of 'Objects', 'Types', 'Views', or 'Root'.
+    Returns ('Objects', ()) when root_path is empty.
+    """
+    raw = str(root_path or "").strip().replace("\\", "/")
+    parts = [seg.strip() for seg in raw.split("/") if seg.strip()]
+    if not parts:
+        return "Objects", ()
+    first_low = parts[0].lower()
+    if first_low == "root":
+        parts = parts[1:]
+        if not parts:
+            return "Root", ()
+        sec_low = parts[0].lower()
+        if sec_low in ("objects", "types", "views"):
+            return sec_low.capitalize(), tuple(parts[1:])
+        return "Root", tuple(parts)
+    if first_low in ("objects", "types", "views"):
+        return first_low.capitalize(), tuple(parts[1:])
+    return "Objects", tuple(parts)
 
 
 @dataclass
