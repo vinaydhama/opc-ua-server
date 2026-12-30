@@ -873,6 +873,72 @@ class TestClientTrafficLogAndBadQuality(unittest.IsolatedAsyncioTestCase):
                     good_node = c1.get_node(ua.NodeId("Points.ADV_01_ORY.PointPositionStatus", ns_idx))
                     self.assertEqual(await good_node.read_value(), 0)
 
+                    # Read standard server state node (i=2259) -> plugPath should resolve full hierarchy
+                    srv_state = c1.get_node(ua.NodeId(2259))
+                    await srv_state.read_value()
+
+                    # TranslateBrowsePathsToNodeIds: existing simulator plug path
+                    bp_ok = ua.BrowsePath()
+                    bp_ok.StartingNode = ua.NodeId(ua.ObjectIds.ObjectsFolder)
+                    bp_ok.RelativePath.Elements = [
+                        ua.RelativePathElement(
+                            ReferenceTypeId=ua.NodeId(ua.ObjectIds.Organizes),
+                            IsInverse=False,
+                            IncludeSubtypes=True,
+                            TargetName=ua.QualifiedName("Simulator", ns_idx),
+                        ),
+                        ua.RelativePathElement(
+                            ReferenceTypeId=ua.NodeId(ua.ObjectIds.HasComponent),
+                            IsInverse=False,
+                            IncludeSubtypes=True,
+                            TargetName=ua.QualifiedName("Points", ns_idx),
+                        ),
+                        ua.RelativePathElement(
+                            ReferenceTypeId=ua.NodeId(ua.ObjectIds.HasComponent),
+                            IsInverse=False,
+                            IncludeSubtypes=True,
+                            TargetName=ua.QualifiedName("ADV_01_ORY", ns_idx),
+                        ),
+                        ua.RelativePathElement(
+                            ReferenceTypeId=ua.NodeId(ua.ObjectIds.HasComponent),
+                            IsInverse=False,
+                            IncludeSubtypes=True,
+                            TargetName=ua.QualifiedName("PointPositionStatus", ns_idx),
+                        ),
+                    ]
+                    # TranslateBrowsePathsToNodeIds: missing HMI plug path
+                    bp_missing = ua.BrowsePath()
+                    bp_missing.StartingNode = ua.NodeId(ua.ObjectIds.ObjectsFolder)
+                    bp_missing.RelativePath.Elements = [
+                        ua.RelativePathElement(
+                            ReferenceTypeId=ua.NodeId(ua.ObjectIds.Organizes),
+                            IsInverse=False,
+                            IncludeSubtypes=True,
+                            TargetName=ua.QualifiedName("TI_B_835", ns_idx),
+                        ),
+                        ua.RelativePathElement(
+                            ReferenceTypeId=ua.NodeId(ua.ObjectIds.Organizes),
+                            IsInverse=False,
+                            IncludeSubtypes=True,
+                            TargetName=ua.QualifiedName("TrainIndicator", ns_idx),
+                        ),
+                        ua.RelativePathElement(
+                            ReferenceTypeId=ua.NodeId(ua.ObjectIds.Organizes),
+                            IsInverse=False,
+                            IncludeSubtypes=True,
+                            TargetName=ua.QualifiedName("TIBerth", ns_idx),
+                        ),
+                        ua.RelativePathElement(
+                            ReferenceTypeId=ua.NodeId(ua.ObjectIds.HasComponent),
+                            IsInverse=False,
+                            IncludeSubtypes=True,
+                            TargetName=ua.QualifiedName("bstrTrainIDList", ns_idx),
+                        ),
+                    ]
+                    bp_results = await c1.uaclient.translate_browsepaths_to_nodeids([bp_ok, bp_missing])
+                    self.assertTrue(bp_results[0].StatusCode.is_good())
+                    self.assertTrue(bp_results[1].StatusCode.is_bad())
+
                     # Read unavailable/unknown tag -> server must reply BadNodeIdUnknown
                     missing_node = c1.get_node(ua.NodeId("Points.NO_SUCH_POINT.PointPositionStatus", ns_idx))
                     dv_missing = await missing_node.read_data_value(raise_on_bad_status=False)
@@ -914,10 +980,37 @@ class TestClientTrafficLogAndBadQuality(unittest.IsolatedAsyncioTestCase):
                 self.assertGreaterEqual(all_logs["stats"]["bad"], 2)
                 self.assertGreaterEqual(all_logs["stats"]["unavailable"], 1)
 
+                # Verify plugPath populated for i=2259, simulator tag, and TranslateBrowsePath (hit + missing)
+                entries = all_logs["entries"]
+                self.assertTrue(any(
+                    e["op"] == "Read" and e["nodeId"] == "i=2259"
+                    and e["plugPath"] == "<Organizes>0:Server<HasComponent>0:ServerStatus<HasComponent>0:State"
+                    for e in entries
+                ), f"Expected resolved plugPath for i=2259 in {[ (e['op'], e['nodeId'], e.get('plugPath')) for e in entries ]}")
+                self.assertTrue(any(
+                    e["op"] == "Read" and (e["nodeId"] or "").endswith("Points.ADV_01_ORY.PointPositionStatus")
+                    and e["plugPath"] == f"<Organizes>{ns_idx}:Simulator<HasComponent>{ns_idx}:Points<HasComponent>{ns_idx}:ADV_01_ORY<HasComponent>{ns_idx}:PointPositionStatus"
+                    for e in entries
+                ))
+
+                expected_missing_path = (
+                    f"<Organizes>{ns_idx}:TI_B_835<Organizes>{ns_idx}:TrainIndicator"
+                    f"<Organizes>{ns_idx}:TIBerth<HasComponent>{ns_idx}:bstrTrainIDList"
+                )
+                code, bp_search = await asyncio.to_thread(_http_req, f"{base}/api/client-logs?search=bstrTrainIDList")
+                self.assertEqual(code, 200)
+                self.assertTrue(any(
+                    e["op"] == "TranslateBrowsePath"
+                    and e["plugPath"] == expected_missing_path
+                    and not e["tagAvailable"]
+                    and e["isBadQuality"]
+                    for e in bp_search["entries"]
+                ), f"Expected missing TranslateBrowsePath in {bp_search['entries']}")
+
                 # 3. Filter bad quality only and unavailable tags only
                 code, unavail = await asyncio.to_thread(_http_req, f"{base}/api/client-logs?quality=unavailable")
                 self.assertEqual(code, 200)
-                self.assertTrue(any(e["nodeId"].endswith("NO_SUCH_POINT.PointPositionStatus") and e["statusCode"] == "BadNodeIdUnknown" for e in unavail["entries"]))
+                self.assertTrue(any((e["nodeId"] or "").endswith("NO_SUCH_POINT.PointPositionStatus") and e["statusCode"] == "BadNodeIdUnknown" for e in unavail["entries"]))
 
                 # 4. Filter by clientId for Alpha Read only
                 alpha_id = next(cid for cid in client_ids if "HMI_Client_Alpha" in cid)

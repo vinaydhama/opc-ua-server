@@ -47,7 +47,117 @@ def _status_info(sc: ua.StatusCode | None) -> tuple[str, str, bool, bool]:
     return name, quality, is_good, is_bad
 
 
-def _make_logging_session_class(tag_store: TagStore, traffic_log: ClientTrafficLog) -> type[InternalSession]:
+_STOP_ROOT_IDS = {
+    ua.NodeId(ua.ObjectIds.ObjectsFolder),
+    ua.NodeId(ua.ObjectIds.TypesFolder),
+    ua.NodeId(ua.ObjectIds.ViewsFolder),
+    ua.NodeId(ua.ObjectIds.RootFolder),
+}
+
+_PARENT_REF_PRIORITY: dict[int, int] = {
+    ua.ObjectIds.Organizes: 0,
+    ua.ObjectIds.HasComponent: 1,
+    ua.ObjectIds.HasProperty: 2,
+    ua.ObjectIds.HasOrderedComponent: 3,
+    ua.ObjectIds.HasChild: 4,
+    ua.ObjectIds.Aggregates: 5,
+    ua.ObjectIds.HasSubtype: 6,
+    ua.ObjectIds.HasEventSource: 7,
+    ua.ObjectIds.HasNotifier: 8,
+}
+
+_MAX_PATH_CACHE = 5000
+
+
+def _ref_type_name(aspace: Any, ref_type_id: ua.NodeId | None) -> str:
+    if ref_type_id is None or (ref_type_id.NamespaceIndex == 0 and ref_type_id.Identifier == 0):
+        return "HierarchicalReferences"
+    try:
+        nd = aspace.get(ref_type_id)
+        if nd is not None and ua.AttributeIds.BrowseName in nd.attributes:
+            bn = nd.attributes[ua.AttributeIds.BrowseName].value.Value.Value
+            if bn and bn.Name:
+                return str(bn.Name)
+    except Exception:
+        pass
+    if ref_type_id.NamespaceIndex == 0 and isinstance(ref_type_id.Identifier, int):
+        known = ua.ObjectIdNames.get(ref_type_id.Identifier)
+        if known:
+            return str(known)
+    return ref_type_id.to_string()
+
+
+def _resolve_node_plug_path(aspace: Any, node_id: ua.NodeId, cache: dict[str, str]) -> str:
+    """Resolve a NodeId to its full <RefType>ns:BrowseName path from Objects/Types/Views/Root."""
+    if node_id in _STOP_ROOT_IDS:
+        return ""
+    nid_str = node_id.to_string()
+    cached = cache.get(nid_str)
+    if cached:
+        return cached
+    parts: list[str] = []
+    cur = node_id
+    seen: set[ua.NodeId] = set()
+    while cur not in _STOP_ROOT_IDS and cur not in seen and len(parts) < 24:
+        seen.add(cur)
+        nd = aspace.get(cur)
+        if nd is None:
+            return ""
+        inv_refs = [
+            r for r in nd.references
+            if not r.IsForward and r.ReferenceTypeId.Identifier not in (ua.ObjectIds.HasTypeDefinition, ua.ObjectIds.HasModellingRule)
+        ]
+        if not inv_refs:
+            break
+        inv_refs.sort(
+            key=lambda r: _PARENT_REF_PRIORITY.get(r.ReferenceTypeId.Identifier, 50)
+            if r.ReferenceTypeId.NamespaceIndex == 0 and isinstance(r.ReferenceTypeId.Identifier, int)
+            else 40
+        )
+        parent_ref = inv_refs[0]
+        bn_attr = nd.attributes.get(ua.AttributeIds.BrowseName)
+        if bn_attr is None or bn_attr.value is None or bn_attr.value.Value is None:
+            return ""
+        bn = bn_attr.value.Value.Value
+        rname = _ref_type_name(aspace, parent_ref.ReferenceTypeId)
+        parts.append(f"<{rname}>{bn.NamespaceIndex}:{bn.Name}")
+        cur = parent_ref.NodeId
+    path = "".join(reversed(parts))
+    if path and len(cache) < _MAX_PATH_CACHE:
+        cache[nid_str] = path
+    return path
+
+
+def _format_browse_path(aspace: Any, bp: ua.BrowsePath, cache: dict[str, str]) -> str:
+    """Format an OPC UA BrowsePath request as <RefType>ns:TargetName..."""
+    start_id = bp.StartingNode
+    if start_id in _STOP_ROOT_IDS:
+        prefix = ""
+    else:
+        resolved_start = _resolve_node_plug_path(aspace, start_id, cache)
+        prefix = resolved_start if resolved_start else f"[{start_id.to_string()}]"
+    parts: list[str] = []
+    elements = (bp.RelativePath.Elements if bp.RelativePath else None) or []
+    for el in elements:
+        rname = _ref_type_name(aspace, el.ReferenceTypeId)
+        if getattr(el, "IsInverse", False):
+            rname = f"!{rname}"
+        t_ns = el.TargetName.NamespaceIndex if el.TargetName else 0
+        t_name = (el.TargetName.Name if el.TargetName else "") or ""
+        parts.append(f"<{rname}>{t_ns}:{t_name}")
+    return prefix + "".join(parts)
+
+
+def _normalize_target_node_id(target_id: ua.ExpandedNodeId) -> ua.NodeId:
+    """Convert an ExpandedNodeId (serverIndex 0) into a plain NodeId matching Read/Write/Subscribe logs."""
+    return ua.NodeId(target_id.Identifier, target_id.NamespaceIndex)
+
+
+def _make_logging_session_class(
+    tag_store: TagStore,
+    traffic_log: ClientTrafficLog,
+    path_cache: dict[str, str],
+) -> type[InternalSession]:
     """Build an InternalSession subclass that logs external client requests/responses."""
 
     class _TrafficLoggingSession(InternalSession):
@@ -76,6 +186,9 @@ def _make_logging_session_class(tag_store: TagStore, traffic_log: ClientTrafficL
                 tdef = tag_store.get_def(ident)
                 return tdef.id, tdef.equipment, tdef.property_key, tdef.opcua_relative_path, True
             return ident, "", "", "", False
+
+        def _plug_path(self, node_id: ua.NodeId) -> str:
+            return _resolve_node_plug_path(self.aspace, node_id, path_cache)
 
         async def create_session(
             self, parameters: ua.CreateSessionParameters, sockname: Any = None
@@ -162,30 +275,33 @@ def _make_logging_session_class(tag_store: TagStore, traffic_log: ClientTrafficL
             per_item_ms = elapsed_ms / max(1, len(parameters.NodesToRead))
             for rv, dv in zip(parameters.NodesToRead, normalized):
                 nid_str = rv.NodeId.to_string()
+                plug_path = self._plug_path(rv.NodeId)
+                display_target = plug_path or nid_str
                 attr = _attr_name(rv.AttributeId)
                 sc_name, quality, _good, is_bad = _status_info(dv.StatusCode)
                 tag_id, eq, prop, rel_path, known_tag = self._tag_meta(rv.NodeId)
                 tag_available = sc_name != "BadNodeIdUnknown"
                 val = dv.Value.Value if (dv.Value is not None and not is_bad) else None
                 msg = (
-                    f"Read {nid_str} [{attr}] -> {val!r} ({sc_name})"
+                    f"Read {display_target} [{attr}] -> {val!r} ({sc_name})"
                     if tag_available and not is_bad
                     else (
-                        f"Unavailable tag requested: {nid_str} [{attr}] -> BadQuality ({sc_name})"
+                        f"Unavailable tag requested: {display_target} [{attr}] -> BadQuality ({sc_name})"
                         if not tag_available
-                        else f"Read {nid_str} [{attr}] -> {sc_name}"
+                        else f"Read {display_target} [{attr}] -> {sc_name}"
                     )
                 )
                 traffic_log.record(
                     client_id=cid,
                     op="Read",
                     node_id=nid_str,
+                    plug_path=plug_path,
                     tag_id=tag_id,
                     equipment=eq,
                     property_key=prop,
                     opcua_relative_path=rel_path,
                     attribute=attr,
-                    request_data={"nodeId": nid_str, "attribute": attr, "indexRange": rv.IndexRange or ""},
+                    request_data={"nodeId": nid_str, "plugPath": plug_path, "attribute": attr, "indexRange": rv.IndexRange or ""},
                     response_data={"value": val, "statusCode": sc_name, "quality": quality},
                     value=val,
                     status_code=sc_name,
@@ -212,26 +328,29 @@ def _make_logging_session_class(tag_store: TagStore, traffic_log: ClientTrafficL
             per_item_ms = elapsed_ms / max(1, len(parameters.NodesToWrite))
             for wv, sc in zip(parameters.NodesToWrite, results):
                 nid_str = wv.NodeId.to_string()
+                plug_path = self._plug_path(wv.NodeId)
+                display_target = plug_path or nid_str
                 attr = _attr_name(wv.AttributeId)
                 sc_name, quality, _good, is_bad = _status_info(sc)
                 tag_id, eq, prop, rel_path, _known = self._tag_meta(wv.NodeId)
                 tag_available = sc_name != "BadNodeIdUnknown"
                 req_val = wv.Value.Value.Value if (wv.Value is not None and wv.Value.Value is not None) else None
                 msg = (
-                    f"Write {nid_str} [{attr}] = {req_val!r} -> {sc_name}"
+                    f"Write {display_target} [{attr}] = {req_val!r} -> {sc_name}"
                     if tag_available
-                    else f"Write to unavailable tag: {nid_str} = {req_val!r} -> BadQuality ({sc_name})"
+                    else f"Write to unavailable tag: {display_target} = {req_val!r} -> BadQuality ({sc_name})"
                 )
                 traffic_log.record(
                     client_id=cid,
                     op="Write",
                     node_id=nid_str,
+                    plug_path=plug_path,
                     tag_id=tag_id,
                     equipment=eq,
                     property_key=prop,
                     opcua_relative_path=rel_path,
                     attribute=attr,
-                    request_data={"nodeId": nid_str, "attribute": attr, "value": req_val},
+                    request_data={"nodeId": nid_str, "plugPath": plug_path, "attribute": attr, "value": req_val},
                     response_data={"statusCode": sc_name, "quality": quality},
                     requested_value=req_val,
                     value=req_val if not is_bad else None,
@@ -262,20 +381,23 @@ def _make_logging_session_class(tag_store: TagStore, traffic_log: ClientTrafficL
             for item_req, item_res in zip(parameters.ItemsToCreate, results):
                 nid = item_req.ItemToMonitor.NodeId
                 nid_str = nid.to_string()
+                plug_path = self._plug_path(nid)
+                display_target = plug_path or nid_str
                 attr = _attr_name(item_req.ItemToMonitor.AttributeId)
                 sc_name, quality, _good, is_bad = _status_info(item_res.StatusCode)
                 tag_id, eq, prop, rel_path, _known = self._tag_meta(nid)
                 tag_available = sc_name != "BadNodeIdUnknown"
                 samp = float(item_req.RequestedParameters.SamplingInterval or 0)
                 msg = (
-                    f"Subscribe {nid_str} [{attr}] ({samp:.0f} ms) -> {sc_name}"
+                    f"Subscribe {display_target} [{attr}] ({samp:.0f} ms) -> {sc_name}"
                     if tag_available
-                    else f"Subscribe unavailable tag: {nid_str} [{attr}] -> BadQuality ({sc_name})"
+                    else f"Subscribe unavailable tag: {display_target} [{attr}] -> BadQuality ({sc_name})"
                 )
                 traffic_log.record(
                     client_id=cid,
                     op="Subscribe",
                     node_id=nid_str,
+                    plug_path=plug_path,
                     tag_id=tag_id,
                     equipment=eq,
                     property_key=prop,
@@ -283,6 +405,7 @@ def _make_logging_session_class(tag_store: TagStore, traffic_log: ClientTrafficL
                     attribute=attr,
                     request_data={
                         "nodeId": nid_str,
+                        "plugPath": plug_path,
                         "attribute": attr,
                         "subscriptionId": int(parameters.SubscriptionId),
                         "samplingIntervalMs": samp,
@@ -290,6 +413,72 @@ def _make_logging_session_class(tag_store: TagStore, traffic_log: ClientTrafficL
                     response_data={
                         "monitoredItemId": int(item_res.MonitoredItemId),
                         "revisedSamplingIntervalMs": float(item_res.RevisedSamplingInterval or 0),
+                        "statusCode": sc_name,
+                        "quality": quality,
+                    },
+                    status_code=sc_name,
+                    quality=quality,
+                    tag_available=tag_available,
+                    duration_ms=per_item_ms,
+                    message=msg,
+                    session_id=sid,
+                    peer=peer,
+                    client_app_uri=uri,
+                )
+            return results
+
+        async def translate_browsepaths_to_nodeids(
+            self, parameters: list[ua.BrowsePath]
+        ) -> list[ua.BrowsePathResult]:
+            t0 = time.monotonic()
+            results = await super().translate_browsepaths_to_nodeids(parameters)
+            if not self.external:
+                return results
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            cid = self._client_id()
+            sid = self.session_id.to_string()
+            peer = self._peer_str()
+            uri = str(self.client_application_uri or "")
+            per_item_ms = elapsed_ms / max(1, len(parameters))
+            for bp, res in zip(parameters, results):
+                plug_path = _format_browse_path(self.aspace, bp, path_cache)
+                sc_name, quality, is_good, _is_bad = _status_info(res.StatusCode)
+                targets = res.Targets or []
+                resolved_nid_str: str | None = None
+                tag_id = ""
+                eq = ""
+                prop = ""
+                rel_path = ""
+                if is_good and targets:
+                    target_nid = _normalize_target_node_id(targets[0].TargetId)
+                    resolved_nid_str = target_nid.to_string()
+                    if plug_path and len(path_cache) < _MAX_PATH_CACHE:
+                        path_cache[resolved_nid_str] = plug_path
+                    tag_id, eq, prop, rel_path, _known = self._tag_meta(target_nid)
+                tag_available = is_good and bool(targets)
+                msg = (
+                    f"TranslateBrowsePath {plug_path} -> {resolved_nid_str} ({sc_name})"
+                    if tag_available
+                    else f"Unavailable plug path requested: {plug_path} -> BadQuality ({sc_name})"
+                )
+                traffic_log.record(
+                    client_id=cid,
+                    op="TranslateBrowsePath",
+                    node_id=resolved_nid_str,
+                    plug_path=plug_path,
+                    tag_id=tag_id,
+                    equipment=eq,
+                    property_key=prop,
+                    opcua_relative_path=rel_path,
+                    attribute="",
+                    request_data={
+                        "startingNode": bp.StartingNode.to_string(),
+                        "plugPath": plug_path,
+                        "elementCount": len((bp.RelativePath.Elements if bp.RelativePath else None) or []),
+                    },
+                    response_data={
+                        "nodeId": resolved_nid_str,
+                        "targetCount": len(targets),
                         "statusCode": sc_name,
                         "quality": quality,
                     },
@@ -368,6 +557,7 @@ class OpcUaSimulatorServer:
         self.application_uri = application_uri
         self.namespace_uri = namespace_uri
         self.traffic_log = traffic_log or ClientTrafficLog()
+        self._path_cache: dict[str, str] = {}
 
         self.server = Server()
         self.ns_idx: int = 2
@@ -384,7 +574,7 @@ class OpcUaSimulatorServer:
         self.server.set_security_policy([ua.SecurityPolicyType.NoSecurity])
 
         # Hook external client session creation to log every plug request/response & bad-quality reply.
-        session_cls = _make_logging_session_class(self.tag_store, self.traffic_log)
+        session_cls = _make_logging_session_class(self.tag_store, self.traffic_log, self._path_cache)
         iserver = self.server.iserver
 
         def _create_logged_session(

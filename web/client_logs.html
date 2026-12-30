@@ -103,6 +103,7 @@
     .op-read { color: #93c5fd; }
     .op-write { color: #fcd34d; }
     .op-sub { color: #c4b5fd; }
+    .op-browse { color: #38bdf8; }
     .op-conn { color: #6ee7b7; }
     .op-disc { color: #9ca3af; }
     .chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; }
@@ -145,6 +146,7 @@
           <option value="Read">Read</option>
           <option value="Write">Write</option>
           <option value="Subscribe">Subscribe</option>
+          <option value="TranslateBrowsePath">TranslateBrowsePath</option>
           <option value="Connect">Connect</option>
           <option value="Disconnect">Disconnect</option>
         </select>
@@ -155,7 +157,7 @@
           <option value="good">Good Only</option>
           <option value="uncertain">Uncertain Only</option>
         </select>
-        <input id="searchBox" placeholder="Filter NodeId, plug, client, status..." style="width:230px;" oninput="reloadFullDebounced()" />
+        <input id="searchBox" placeholder="Filter plug path, NodeId, client, status..." style="width:240px;" oninput="reloadFullDebounced()" />
         <label class="chk"><input id="valueOnlyChk" type="checkbox" onchange="reloadFull()" /> Value attr only</label>
         <label class="chk"><input id="autoScrollChk" type="checkbox" checked /> Auto-scroll</label>
         <span class="spacer"></span>
@@ -172,13 +174,13 @@
           <thead>
             <tr>
               <th style="width:92px;">Time (UTC)</th>
-              <th style="width:210px;">Client ID</th>
-              <th style="width:82px;">Op</th>
-              <th>Plug / NodeId</th>
-              <th style="width:140px;">Request</th>
-              <th style="width:160px;">Response / Value</th>
+              <th style="width:205px;">Client ID</th>
+              <th style="width:120px;">Op</th>
+              <th>Plug Path / NodeId</th>
+              <th style="width:130px;">Request</th>
+              <th style="width:150px;">Response / Value</th>
               <th style="width:165px;">Quality / Status</th>
-              <th style="width:65px;">ms</th>
+              <th style="width:60px;">ms</th>
             </tr>
           </thead>
           <tbody id="logsBody"></tbody>
@@ -231,6 +233,7 @@
       if (k === "read") return "op-read";
       if (k === "write") return "op-write";
       if (k === "subscribe") return "op-sub";
+      if (k === "translatebrowsepath") return "op-browse";
       if (k === "connect") return "op-conn";
       return "op-disc";
     }
@@ -285,28 +288,37 @@
 
       const rows = visible.map(e => {
         const cls = !e.tagAvailable ? "unavail-row" : (e.isBadQuality ? "bad-row" : "");
-        const plugLine = e.equipment && e.property
+        const fallbackPlug = e.equipment && e.property
           ? `${e.equipment}.${e.property}`
           : (e.tagId || e.nodeId || "—");
+        const primaryPath = e.plugPath || fallbackPlug;
+        const subMeta = [];
+        if (e.nodeId && e.nodeId !== primaryPath) subMeta.push(e.nodeId);
+        if (e.opcUaRelativePath) subMeta.push(e.opcUaRelativePath);
         const reqText = e.op === "Write"
           ? `val=${JSON.stringify(e.requestedValue)}`
           : (e.op === "Subscribe"
               ? `${e.request?.samplingIntervalMs ?? 0} ms`
-              : (e.attribute || "—"));
+              : (e.op === "TranslateBrowsePath"
+                  ? `${e.request?.elementCount ?? 0} hop(s)`
+                  : (e.attribute || "—")));
         const respText = !e.tagAvailable
-          ? "UNAVAILABLE"
+          ? (e.op === "TranslateBrowsePath" ? "NOT FOUND" : "UNAVAILABLE")
           : (e.op === "Read" || e.op === "Write"
               ? (e.isBadQuality ? "REJECTED" : JSON.stringify(e.value))
-              : (e.op === "Subscribe" ? `itemId=${e.response?.monitoredItemId ?? "-"}` : (e.response?.reason || "OK")));
+              : (e.op === "Subscribe"
+                  ? `itemId=${e.response?.monitoredItemId ?? "-"}`
+                  : (e.op === "TranslateBrowsePath"
+                      ? (e.response?.nodeId || "OK")
+                      : (e.response?.reason || "OK"))));
         const mainHtml = `
           <tr class="data-row ${cls}" onclick="toggleExpand(${e.seq})">
             <td class="mono muted">${esc(fmtTime(e.timestamp))}</td>
             <td class="mono" style="font-size:11px;word-break:break-word;">${esc(e.clientId)}</td>
             <td class="mono ${opClass(e.op)}" style="font-weight:700;">${esc(e.op)}</td>
-            <td class="mono">
-              <div>${esc(plugLine)}</div>
-              ${e.nodeId && e.nodeId !== plugLine ? `<div class="muted" style="font-size:10px;">${esc(e.nodeId)}</div>` : ""}
-              ${e.opcUaRelativePath ? `<div class="muted" style="font-size:10px;opacity:.85;">${esc(e.opcUaRelativePath)}</div>` : ""}
+            <td class="mono" style="word-break:break-word;">
+              <div>${esc(primaryPath)}</div>
+              ${subMeta.length ? `<div class="muted" style="font-size:10px;">${esc(subMeta.join(" · "))}</div>` : ""}
             </td>
             <td class="mono" style="font-size:11px;">${esc(reqText)}</td>
             <td class="mono" style="font-size:11px;font-weight:${e.isBadQuality ? '700' : '400'};">${esc(respText)}</td>

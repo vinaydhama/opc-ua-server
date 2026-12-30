@@ -134,6 +134,7 @@ class ClientTrafficLog:
         equipment: str = "",
         property_key: str = "",
         opcua_relative_path: str = "",
+        plug_path: str = "",
         attribute: str = "",
         request_data: dict[str, Any] | None = None,
         response_data: dict[str, Any] | None = None,
@@ -161,6 +162,7 @@ class ClientTrafficLog:
                 "clientApplicationUri": client_app_uri,
                 "op": op,
                 "nodeId": node_id,
+                "plugPath": plug_path,
                 "tagId": tag_id,
                 "equipment": equipment,
                 "property": property_key,
@@ -206,7 +208,7 @@ class ClientTrafficLog:
                 }
                 self._clients[client_id] = c_info
             c_info["lastSeen"] = ts
-            if op in ("Read", "Write", "Subscribe"):
+            if op in ("Read", "Write", "Subscribe", "TranslateBrowsePath"):
                 c_info["requestCount"] = int(c_info.get("requestCount", 0)) + 1
                 if is_bad:
                     c_info["badQualityCount"] = int(c_info.get("badQualityCount", 0)) + 1
@@ -258,7 +260,10 @@ class ClientTrafficLog:
             if s:
                 hay = " ".join(
                     str(entry.get(k) or "")
-                    for k in ("clientId", "op", "nodeId", "tagId", "equipment", "property", "statusCode", "quality", "message", "peer")
+                    for k in (
+                        "clientId", "op", "plugPath", "nodeId", "tagId", "equipment",
+                        "property", "opcUaRelativePath", "statusCode", "quality", "message", "peer",
+                    )
                 ).lower()
                 if s not in hay:
                     continue
